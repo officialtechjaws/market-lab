@@ -1,0 +1,32 @@
+"""Settings from environment / .env. Secrets live ONLY in .env (git-ignored); see .env.example."""
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=ROOT / ".env", env_file_encoding="utf-8", extra="ignore")
+
+    mode: Literal["paper", "live"] = "paper"            # LIVE also needs a UI confirmation (Phase 5)
+    database_url: str = f"sqlite:///{ROOT / 'data' / 'firm.db'}"
+    redis_url: str = "redis://localhost:6379/0"
+    cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:3000"])
+    sandbox_timeout_s: int = 120
+    sandbox_mem_mb: int = 2048
+    optimize_timeout_s: int = 900
+    max_parallel_runs: int = 2
+    default_data_source: Literal["sample", "csv", "yahoo", "fyers"] = "sample"
+    fyers_app_id: str = ""
+    fyers_access_token: str = ""
+
+
+@lru_cache(maxsize=1)
+def settings() -> Settings:
+    return Settings()
