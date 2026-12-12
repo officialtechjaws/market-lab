@@ -3,8 +3,9 @@
 The `firm/` package and the `dashboard/` app add a strategy backtesting lab on top of Market Lab. The original
 Market Lab app (`app.py`, port 8810) keeps working unchanged; the firm reuses its indicator and swing-rule code.
 
-Status: **Phase 2 of 5.** Backtesting works end to end. The trading agents, approvals, the broker connection and the
-kill switch arrive in Phases 3-5. The app runs in **paper mode** only; nothing here places orders.
+Status: **Phase 3 of 5.** Backtesting, paper-trading agents, the deterministic risk manager, the approval queue, the kill
+switch and the audit log work end to end. Telegram and real-time feeds arrive in Phase 4, live trading in Phase 5.
+The app runs in **paper mode** only; nothing here places real orders. See [demos/phase-3.md](demos/phase-3.md).
 
 ## Run it with Docker (recommended)
 
@@ -22,7 +23,7 @@ Open **http://localhost:3000**. The API is on http://localhost:8000/api (docs at
 | `api` | FastAPI: strategies, runs, data, results |
 | `sandbox` | Runs uploaded strategy code. No network, read-only disk, no secrets, CPU/memory/process limits |
 | `postgres` | Strategies, versions, runs, trades |
-| `redis` | Reserved for the live agents (Phase 3) |
+| `redis` | Event bus (`firm:events`) and last prices (`firm:ltp`) |
 | `research` | The original Market Lab app (`docker compose --profile research up -d`, port 8810) |
 
 Behind a TLS-intercepting corporate proxy, set `EXTRA_CA_CERT=/path/to/ca.crt` in `.env` so the image builds can
@@ -104,6 +105,26 @@ class Strategy(BaseStrategy):
 
 Built-in examples: EMA crossover, RSI(2) mean reversion, the template, and "Market Lab swing rules" (the 23 rules from
 `lab.swing`).
+
+## Agents (Phase 3)
+
+```
+market data -> strategy agents / research agent -> risk manager -> execution (or approval queue) -> monitor
+```
+
+- **Strategy agent**: runs a saved strategy version in the sandbox on the latest closed bars; emits proposals only.
+- **Research agent**: Claude with tool calling (snapshot, account, submit_proposal). Needs `ANTHROPIC_API_KEY`;
+  model from `CLAUDE_MODEL` (default `claude-sonnet-5-5`, cheaper: `claude-haiku-5-5`).
+- **Risk manager**: plain Python rules (`firm/risk/rules.py`), see the table in `docs/demos/phase-3.md`.
+- **Execution agent**: the only code that calls the broker. Order tag = agent id, rate limit 10/s and 200/min,
+  retries with backoff, idempotent client ids. Places SL-M stop and LIMIT target after each entry fill; one cancels
+  the other.
+- **Monitor**: syncs orders and fills (partial fills included), squares off intraday positions at 15:15, expires
+  approvals, reconciles positions with the broker.
+- **Kill switch**: cancels all orders, squares off all positions, disables all agents, rejects pending approvals,
+  and blocks trading until reset. Survives restarts.
+- Every proposal, decision, approval, order, fill, setting change and kill-switch action goes to the hash-chained
+  `audit_log` table (`GET /api/audit/verify`).
 
 ## Safety notes
 

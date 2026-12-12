@@ -171,6 +171,20 @@ def run(job: dict) -> dict:
     if mode == "grid":
         rows = O.grid_search(cls, data, cfg, job["grid"], job.get("objective", "sharpe"), job.get("max_combos", 200))
         return {"ok": True, "meta": meta, "grid": rows}
+    if mode == "signals":                                  # live agents: what does the strategy say on the LAST bar?
+        inst = cls(cfg.params)
+        last = max(df.index[-1] for df in data.values() if len(df))
+        seen: list = []
+        orig = inst.on_bar
+
+        def spy(bar, ctx):
+            out = orig(bar, ctx) or []
+            if bar.ts == last:
+                seen.extend(s.model_dump(mode="json") for s in out)
+            return out
+        inst.on_bar = spy                                   # type: ignore[method-assign]
+        res = run_backtest(inst, data, cfg)
+        return {"ok": True, "meta": meta, "signals": seen, "last_ts": str(last), "logs": res.logs[-50:]}
     if mode == "walkforward":
         wf = O.walk_forward(cls, data, cfg, job["grid"], job.get("objective", "sharpe"), job["wf"])
         return {"ok": True, "meta": meta, **wf}

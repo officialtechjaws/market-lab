@@ -5,15 +5,18 @@ import { usePathname } from "next/navigation";
 import { useState } from "react";
 import useSWR from "swr";
 import { fetcher } from "@/lib/api";
+import { firm, type Approval, type FirmStatus } from "@/lib/firm";
 
-const NAV: { href: string; label: string; soon?: string }[] = [
+const NAV: { href: string; label: string; soon?: string; badge?: "approvals" }[] = [
   { href: "/", label: "Overview" },
   { href: "/backtest", label: "Backtest" },
   { href: "/runs", label: "Saved runs & compare" },
   { href: "/strategies", label: "Strategies" },
-  { href: "/agents", label: "Agents", soon: "Phase 3" },
-  { href: "/approvals", label: "Approval queue", soon: "Phase 3" },
-  { href: "/orders", label: "Orders & positions", soon: "Phase 4" },
+  { href: "/agents", label: "Agents & paper trading" },
+  { href: "/approvals", label: "Approval queue", badge: "approvals" },
+  { href: "/orders", label: "Orders & positions" },
+  { href: "/risk", label: "Risk settings" },
+  { href: "/audit", label: "Activity & audit log" },
 ];
 
 const RESEARCH = process.env.NEXT_PUBLIC_RESEARCH_URL ?? "http://localhost:8810";
@@ -22,6 +25,8 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const path = usePathname();
   const [open, setOpen] = useState(false);
   const { data: health, error } = useSWR<{ mode: string; version: string }>("/api/health", fetcher, { refreshInterval: 15000 });
+  const { data: st } = useSWR<FirmStatus>("/api/firm/status", fetcher, { refreshInterval: 3000 });
+  const { data: pending } = useSWR<Approval[]>("/api/approvals?status=pending", fetcher, { refreshInterval: 3000 });
 
   return (
     <div className="min-h-screen md:grid md:grid-cols-[230px_1fr]">
@@ -39,8 +44,9 @@ export function Shell({ children }: { children: React.ReactNode }) {
               </span>
             ) : (
               <Link key={n.href} href={n.href} onClick={() => setOpen(false)}
-                className={`rounded-lg px-3 py-2 text-sm font-medium ${active ? "bg-slate-700 text-white" : "hover:bg-slate-800"}`}>
+                className={`flex items-center justify-between rounded-lg px-3 py-2 text-sm font-medium ${active ? "bg-slate-700 text-white" : "hover:bg-slate-800"}`}>
                 {n.label}
+                {n.badge && !!pending?.length && <span className="rounded-full bg-amber-400 px-2 text-xs font-bold text-slate-900">{pending.length}</span>}
               </Link>
             );
           })}
@@ -54,8 +60,15 @@ export function Shell({ children }: { children: React.ReactNode }) {
         <header className="sticky top-0 z-20 flex items-center gap-3 border-b border-line bg-white/90 px-4 py-2.5 backdrop-blur md:px-6">
           <button className="btn-ghost px-2.5 py-1.5 md:hidden" onClick={() => setOpen((o) => !o)} aria-label="Menu">☰</button>
           <ModeBadge mode={health?.mode} offline={!!error} />
+          {st?.halted && <Link href="/risk" className="rounded-full bg-red-600 px-3 py-1 text-xs font-bold text-white">HALTED</Link>}
+          {st?.running && <span className="hidden rounded-full bg-blue-100 px-3 py-1 text-xs font-bold text-blue-800 sm:inline">AGENTS RUNNING</span>}
+          {!!pending?.length && (
+            <Link href="/approvals" className="rounded-full bg-amber-400 px-3 py-1 text-xs font-bold text-slate-900">
+              {pending.length} to approve
+            </Link>
+          )}
           <div className="ml-auto" />
-          <KillSwitch />
+          <KillSwitch halted={!!st?.halted} />
         </header>
         <main className="mx-auto max-w-[1500px] p-4 md:p-6">{children}</main>
       </div>
@@ -74,19 +87,61 @@ function ModeBadge({ mode, offline }: { mode?: string; offline: boolean }) {
   );
 }
 
-function KillSwitch() {
+function KillSwitch({ halted }: { halted: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [typed, setTyped] = useState("");
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const fire = async () => {
+    setBusy(true);
+    try {
+      const r = await firm.kill(reason);
+      setMsg(`Done: ${r.cancelled_orders} orders cancelled, ${r.squared_off} positions squared off, all agents stopped.` +
+        (r.positions_left.length ? ` NOT FLAT: ${r.positions_left.join(", ")}` : "") + (r.errors.length ? ` Errors: ${r.errors.join("; ")}` : ""));
+      setTyped("");
+    } catch (e) {
+      setMsg(`Kill switch failed: ${(e as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
     <div className="relative">
-      <button
-        onClick={() => setMsg("No agents or orders are running yet: the kill switch is wired up in Phase 3 (cancel all orders, square off, stop agents).")}
-        className="rounded-lg bg-red-600 px-4 py-2 text-sm font-extrabold tracking-wide text-white shadow-md ring-2 ring-red-300 hover:bg-red-700 md:px-6"
+      <button onClick={() => { setOpen(true); setMsg(null); }}
+        className={`rounded-lg px-4 py-2 text-sm font-extrabold tracking-wide text-white shadow-md ring-2 md:px-6 ${halted ? "bg-red-900 ring-red-400" : "bg-red-600 ring-red-300 hover:bg-red-700"}`}
         title="Kill switch: cancel all orders, square off all positions, stop all agents">
         ■ KILL SWITCH
       </button>
-      {msg && (
-        <div className="absolute right-0 top-12 z-30 w-72 rounded-lg border border-line bg-white p-3 text-xs shadow-lg" onClick={() => setMsg(null)}>
-          {msg}
+      {open && (
+        <div className="fixed inset-0 z-40 flex items-start justify-center bg-slate-900/50 p-4 pt-24" onClick={() => !busy && setOpen(false)}>
+          <div className="w-full max-w-md rounded-xl border-4 border-red-600 bg-white p-5 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="text-lg font-extrabold text-red-700">Stop everything now?</div>
+            <ul className="mt-2 list-disc pl-5 text-sm text-slate-700">
+              <li>cancel every pending order</li>
+              <li>square off every open position at market</li>
+              <li>stop and disable all agents; reject pending approvals</li>
+              <li>block trading until you reset it (Risk settings page)</li>
+            </ul>
+            {msg ? (
+              <div className="mt-4 rounded-lg bg-slate-100 p-3 text-sm">{msg}</div>
+            ) : (
+              <>
+                <label className="label mt-4 block">Reason (for the audit log)</label>
+                <input className="input mt-1" value={reason} onChange={(e) => setReason(e.target.value)} placeholder="optional" />
+                <label className="label mt-3 block">Type KILL to confirm</label>
+                <input className="input mt-1 font-mono" value={typed} onChange={(e) => setTyped(e.target.value)} autoFocus />
+              </>
+            )}
+            <div className="mt-4 flex justify-end gap-2">
+              <button className="btn-ghost" onClick={() => setOpen(false)} disabled={busy}>{msg ? "Close" : "Cancel"}</button>
+              {!msg && (
+                <button className="btn bg-red-600 text-white hover:bg-red-700" disabled={typed !== "KILL" || busy} onClick={fire}>
+                  {busy ? "Stopping…" : "■ KILL"}
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

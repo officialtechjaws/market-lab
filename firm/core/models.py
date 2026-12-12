@@ -54,6 +54,7 @@ class Signal(BaseModel):
     stop_loss: float | None = Field(default=None, gt=0)
     target: float | None = Field(default=None, gt=0)
     reason: str = ""
+    confidence: float | None = Field(default=None, ge=0, le=1, description="Optional; used by the live risk rules")
 
 
 class TradeProposal(BaseModel):

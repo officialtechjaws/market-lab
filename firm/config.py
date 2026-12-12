@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     default_data_source: Literal["sample", "csv", "yahoo", "fyers"] = "sample"
     fyers_app_id: str = ""
     fyers_access_token: str = ""
+    anthropic_api_key: str = ""                          # research agent (optional)
+    claude_model: str = "claude-sonnet-5-5"              # owner chose a cheaper model; claude-haiku-5-5 is cheaper still
+    replay_step_seconds: float = 2.0
 
 
 @lru_cache(maxsize=1)

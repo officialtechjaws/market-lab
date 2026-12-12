@@ -15,14 +15,17 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
+from firm.agents.firm import Firm
 from firm.backtest.engine import BacktestConfig
 from firm.backtest.optimize import OBJECTIVES, combos
+from firm.bus import EventBus
 from firm.config import settings
 from firm.core.charges import default_config
 from firm.core.models import Timeframe
 from firm.data import providers as P
 from firm.db.models import make_session_factory
 
+from .firm_routes import router as firm_router
 from .service import Services
 
 log = logging.getLogger("firm.api")
@@ -34,12 +37,18 @@ async def lifespan(app: FastAPI):
     P.DATA_DIR.mkdir(parents=True, exist_ok=True)
     app.state.svc = Services(make_session_factory(st.database_url))
     await run_in_threadpool(app.state.svc.seed_builtins)
+    app.state.firm = Firm(app.state.svc.sf, EventBus.connect(st.redis_url), mode="paper", claude_model=st.claude_model,
+                          anthropic_api_key=st.anthropic_api_key)
+    if st.mode == "live":
+        log.warning("MODE=live is set, but live trading arrives in Phase 5: the firm runs on the PAPER broker")
     yield
+    app.state.firm.stop(by="system", reason="API shutting down")
     app.state.svc.pool.shutdown(wait=False, cancel_futures=True)
 
 
-app = FastAPI(title="AI Firm API", version="0.2.0", lifespan=lifespan)
+app = FastAPI(title="AI Firm API", version="0.3.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=settings().cors_origins, allow_methods=["*"], allow_headers=["*"])
+app.include_router(firm_router)
 
 
 def svc(request: Request) -> Services:
@@ -59,7 +68,8 @@ async def _bad(_: Request, e: ValueError):
 # ---------------------------------------------------------------------------------------------- meta
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    return {"ok": True, "mode": settings().mode, "version": app.version}
+    # trading always runs on the paper broker in this phase, whatever MODE says (live gate: Phase 5)
+    return {"ok": True, "mode": "paper", "requested_mode": settings().mode, "version": app.version}
 
 
 @app.get("/api/charges/defaults")

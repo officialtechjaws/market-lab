@@ -18,4 +18,5 @@ COPY web ./web
 RUN mkdir -p /app/data /run/sandbox && useradd --uid 10001 --no-create-home appuser && chown appuser /app/data /run/sandbox
 USER appuser
 EXPOSE 8000
-CMD ["uvicorn", "firm.api.main:app", "--host", "0.0.0.0", "--port", "8000"]
+# ONE worker on purpose: the trading loop, kill switch and audit chain live in this process
+CMD ["uvicorn", "firm.api.main:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "1"]
