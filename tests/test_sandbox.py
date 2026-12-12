@@ -93,3 +93,29 @@ def test_grid_and_walkforward_modes():
     r = run_job({"mode": "walkforward", "code": EMA_CODE, "config": CFG, "data": d, "grid": {"fast": [5, 9]},
                  "wf": {"is_months": 12, "oos_months": 6, "min_trades": 1}})
     assert r["ok"] and r["windows"]
+
+
+def test_sandbox_service_over_unix_socket(tmp_path, monkeypatch, data):
+    import threading
+
+    from firm.sandbox import server
+    sock = tmp_path / "s.sock"
+    srv = server.Server(str(sock), server.Handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("SANDBOX_SOCKET", str(sock))
+        r = run_job({"mode": "backtest", "code": EMA_CODE, "config": CFG, "data": data})
+        assert r["ok"] and r["equity"]
+        monkeypatch.setenv("SANDBOX_SOCKET", str(tmp_path / "missing.sock"))
+        assert "not reachable" in run_job({"mode": "inspect", "code": EMA_CODE})["error"]
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_inspect_dry_run_catches_runtime_errors():
+    code = HEAD + "import pandas as pd\nclass Strategy(BaseStrategy):\n    def on_bar(self, bar, ctx):\n        pd.read_csv('https://example.com/x.csv')\n        return []\n"
+    r = run_job({"mode": "inspect", "code": code})
+    assert not r["ok"] and "not allowed" in r["error"] and "line 5" in r["error"]
+    ok = run_job({"mode": "inspect", "code": EMA_CODE})
+    assert ok["ok"] and ok["dry_run"]["bars"] == 300

@@ -1,0 +1,115 @@
+# AI Firm: backtesting lab (Phase 2)
+
+The `firm/` package and the `dashboard/` app add a strategy backtesting lab on top of Market Lab. The original
+Market Lab app (`app.py`, port 8810) keeps working unchanged; the firm reuses its indicator and swing-rule code.
+
+Status: **Phase 2 of 5.** Backtesting works end to end. The trading agents, approvals, the broker connection and the
+kill switch arrive in Phases 3-5. The app runs in **paper mode** only; nothing here places orders.
+
+## Run it with Docker (recommended)
+
+```bash
+cp .env.example .env          # then set POSTGRES_PASSWORD to a long random string
+docker compose up -d --build
+```
+
+Open **http://localhost:3000**. The API is on http://localhost:8000/api (docs at `/docs`). Both ports bind to
+`127.0.0.1` only. Services:
+
+| Service | What it does |
+|---------|--------------|
+| `dashboard` | Next.js UI |
+| `api` | FastAPI: strategies, runs, data, results |
+| `sandbox` | Runs uploaded strategy code. No network, read-only disk, no secrets, CPU/memory/process limits |
+| `postgres` | Strategies, versions, runs, trades |
+| `redis` | Reserved for the live agents (Phase 3) |
+| `research` | The original Market Lab app (`docker compose --profile research up -d`, port 8810) |
+
+Behind a TLS-intercepting corporate proxy, set `EXTRA_CA_CERT=/path/to/ca.crt` in `.env` so the image builds can
+download packages.
+
+## Run it without Docker (development)
+
+```bash
+python3.11 -m venv .venv && . .venv/bin/activate
+pip install -e ".[dev]"
+uvicorn firm.api.main:app --reload --port 8000        # SQLite in data/firm.db
+cd dashboard && npm install && npm run dev            # http://localhost:3000
+pytest                                                # tests + coverage
+```
+
+Locally the sandbox is a subprocess with the same limits, plus a private network namespace where Linux allows it.
+
+## Data sources
+
+| Source | Notes |
+|--------|-------|
+| `sample` | Deterministic synthetic prices, works offline. Good for trying the app; **not real market data**. |
+| `csv` | Upload your own OHLCV file (columns: time/date, open, high, low, close, volume). |
+| `yahoo` | Daily history through the existing `lab.bars` downloader. |
+| `fyers` | FYERS API v3 history. Set `FYERS_APP_ID` and `FYERS_ACCESS_TOKEN` in `.env` (token is valid for one day). |
+
+Downloaded bars are cached as Parquet in `data/parquet/{source}/{timeframe}/{SYMBOL}.parquet`.
+
+## How the backtest works
+
+- Your strategy sees a bar only after it closes. Orders fill at the **next bar's open**, with slippage against you.
+- Stops and targets are checked inside each bar. A gap through the stop fills at the open. If one bar touches both,
+  the stop is assumed first (configurable).
+- Intraday positions are squared off at 15:15. Delivery (CNC) cannot short.
+- Charges per fill follow `firm/core/charges.yaml`: brokerage, STT/CTT, exchange fee, SEBI fee, stamp duty, DP
+  charge, GST. Rates are a dated draft; check them against your broker's current sheet and edit the YAML or override
+  them in the form.
+- Metrics: net P&L, CAGR, Sharpe, Sortino, Calmar, max drawdown, win rate, profit factor, average win/loss,
+  expectancy, trades, exposure. Sharpe/Sortino use daily returns and 252 trading days.
+- Grid search (up to 200 combinations) and walk-forward (rolling or anchored, stitched out-of-sample equity).
+
+## Write a strategy
+
+Start from the template in the **Strategies** page, or `firm/strategy/template.py`:
+
+```python
+from firm.strategy.base import BaseStrategy
+from firm.strategy.indicators import ema, atr
+from firm.core.models import Signal, Action
+
+
+class Strategy(BaseStrategy):
+    params = {"fast": 9, "slow": 21}
+    param_grid = {"fast": [5, 9, 13], "slow": [21, 34]}   # optional, for grid search
+
+    def on_bar(self, bar, ctx):
+        n = max(self.params["slow"] + 2, 30)
+        closes = ctx.closes(bar.symbol, n)
+        if len(closes) < n:
+            return []
+        fast, slow = ema(closes, self.params["fast"]), ema(closes, self.params["slow"])
+        pos = ctx.position(bar.symbol)
+        if pos.is_flat and fast[-2] <= slow[-2] and fast[-1] > slow[-1]:
+            stop = bar.close - 2 * atr(ctx.highs(bar.symbol, n), ctx.lows(bar.symbol, n), closes, 14)[-1]
+            return [Signal(symbol=bar.symbol, action=Action.BUY, stop_loss=stop, reason="EMA cross up")]
+        if pos.is_long and fast[-1] < slow[-1]:
+            return [Signal(symbol=bar.symbol, action=Action.EXIT, reason="EMA cross down")]
+        return []
+```
+
+- `on_bar(bar, ctx)` returns a list of `Signal`s: `BUY`, `SELL` (short) or `EXIT`, with optional `qty`,
+  `stop_loss`, `target`, `reason`. Quantity defaults to the sizing chosen in the form.
+- `ctx` gives `closes/opens/highs/lows/volumes/times(symbol, n)` (numpy arrays of closed bars), `position(symbol)`,
+  `cash`, `equity`, `now`, `symbols`, `bars_seen(symbol)` and `log(msg)`.
+- Allowed imports: `math`, `statistics`, `numpy`, `pandas`, `datetime`, `collections`, `dataclasses`, `typing`,
+  and `firm.strategy.*` / `firm.core.models`. No files, network, `eval`/`exec`, or dunder tricks.
+- **Validate** runs a static check and a short dry-run backtest; errors show the line number.
+- Every saved change becomes a new version; each run records the exact version it used.
+
+Built-in examples: EMA crossover, RSI(2) mean reversion, the template, and "Market Lab swing rules" (the 23 rules from
+`lab.swing`).
+
+## Safety notes
+
+- Default `MODE=paper`. Live mode will need the config flag **and** a UI confirmation, plus a saved backtest for the
+  strategy (Phase 5).
+- Secrets live only in `.env`, which is git-ignored. The sandbox container never receives `.env`.
+- Static IP / VPS deployment and SEBI algo rules (order tags, rate limits) are covered in Phase 5 docs. Short version:
+  run the stack on a VPS with a fixed public IP, whitelist that IP in the FYERS app settings, and keep ports 3000/8000
+  behind an HTTPS reverse proxy with login.

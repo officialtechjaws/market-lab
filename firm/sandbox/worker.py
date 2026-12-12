@@ -48,6 +48,15 @@ BLOCKED_EXACT = {"open", "io.open", "builtins.input", "sys.unraisablehook", "sys
 STATE = {"hardened": False, "user_compiled": False}
 
 
+def _dry_data() -> dict:
+    rng = np.random.default_rng(7)
+    idx = pd.date_range("2023-01-02 09:15", periods=300, freq="B", tz="Asia/Kolkata")
+    c = 1000 * np.exp(np.cumsum(rng.normal(0.0003, 0.015, 300)))
+    o = np.concatenate([[1000.0], c[:-1]])
+    df = pd.DataFrame({"open": o, "high": np.maximum(o, c) * 1.005, "low": np.minimum(o, c) * 0.995, "close": c, "volume": 1e5}, index=idx)
+    return {"DRYRUN": df}
+
+
 def _warm() -> None:
     idx = pd.date_range("2024-01-01 09:15", periods=80, freq="D", tz="Asia/Kolkata")
     c = 100 + np.cumsum(np.sin(np.arange(80) / 5))
@@ -150,9 +159,10 @@ def run(job: dict) -> dict:
     cls = _load_strategy(job["code"])
     meta = {"name": getattr(cls, "name", "") or "Strategy", "description": getattr(cls, "description", ""),
             "params": dict(cls.params), "param_grid": dict(getattr(cls, "param_grid", {}) or {})}
-    if mode == "inspect":
-        cls(None)
-        return {"ok": True, "meta": meta}
+    if mode == "inspect":                                  # instantiate + a dry run on 300 synthetic bars
+        dry = _dry_data()
+        res = run_backtest(cls(None), dry, BacktestConfig(symbols=list(dry), capital=1_000_000))
+        return {"ok": True, "meta": meta, "dry_run": {"bars": res.total_bars, "trades": len(res.trades), **res.counters}}
     cfg = BacktestConfig.model_validate(job["config"])
     data = job["data"]
     if mode == "backtest":

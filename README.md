@@ -135,5 +135,12 @@ NSE's public website (index members, quotes, company filings), Yahoo Finance (pr
 Download the new ZIP, extract it, copy your old `data` folder into the new folder (keeps your history, backtest and
 saved keys), then run `install.bat` (Windows) or `bash install.sh` (Mac) once: the new version needs one more library.
 
+## AI Firm: strategy backtesting lab (new, in progress)
+A separate FastAPI + Next.js app in `firm/` and `dashboard/` for writing, uploading and backtesting your own
+strategies on NSE data with Indian charges (STT, stamp duty, GST and the rest), next-bar-open fills, grid search
+and walk-forward. Uploaded code runs in a locked sandbox. Start it with `cp .env.example .env` (set
+`POSTGRES_PASSWORD`), then `docker compose up -d --build`, and open http://localhost:3000.
+Full guide, including how to write a strategy: [docs/FIRM.md](docs/FIRM.md). Paper mode only for now.
+
 ## License
 MIT. See [LICENSE](LICENSE).

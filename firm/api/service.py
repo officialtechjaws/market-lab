@@ -51,7 +51,7 @@ class Services:
         r = run_job({"mode": "inspect", "code": code}, timeout=30)
         if not r.get("ok"):
             return {"ok": False, "issues": [{"line": 0, "message": r.get("error", "failed")}], "detail": r.get("detail")}
-        return {"ok": True, "meta": r["meta"], "sandbox": r.get("sandbox")}
+        return {"ok": True, "meta": r["meta"], "dry_run": r.get("dry_run"), "sandbox": r.get("sandbox")}
 
     def save_strategy(self, name: str, code: str, kind: str = "upload") -> dict[str, Any]:
         name = name.strip()[:120]

@@ -166,7 +166,18 @@ kill_switch_events(id, ts, actor, reason, cancelled jsonb, squared jsonb)
 
 Each phase ends with a commit on a feature branch and a short demo note in `docs/demos/phase-N.md`.
 
-## 7. Open questions (need your answers before Phase 2)
+## 7. Decisions (answered after Phase 1)
+
+| # | Decision |
+|---|----------|
+| Q1 | Work is pushed to the fork `officialtechjaws/market-lab`, one branch per phase. |
+| Q2 | Next.js (App Router) + Tailwind + lightweight-charts + Recharts in `dashboard/`. |
+| Q3 | NSE equity (intraday + delivery) and NSE futures first. Options and MCX later. |
+| Q4 | Single user (the owner). Password + TOTP in Phase 5. |
+| Q5 | Daily loss limit = 5% of capital (configurable 5-6%). After it is hit, new trades are REJECTED unless the strategy marks them high-confidence, which go to HITL (NEEDS_HUMAN). A daily **profit** target (owner said "30%", meaning still to be confirmed) also sends new trades to HITL once reached. |
+| Q6 | A cheaper Claude model by default for agent calls; configurable via `CLAUDE_MODEL`. |
+
+### Original questions (kept for the record)
 
 - **Q1 Repository:** I can't push to `heysanjeevv/market-lab`. Should I push to a fork under your account
   (create `officialtechjaws/market-lab` on GitHub, empty or forked, and tell me), keep commits local only for now, or something else?
