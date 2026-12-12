@@ -1,0 +1,7 @@
+# Optional: real-time FYERS data socket for the live paper feed. fyers-apiv3 hard-pins old versions of its
+# dependencies (including the obsolete `asyncio` backport), so install it WITHOUT its pins:
+#   pip install --no-deps fyers-apiv3==3.3.0 && pip install -r requirements-fyers.txt
+websocket-client>=1.6
+requests>=2.31
+aws-lambda-powertools>=1.25
+setuptools<81        # the SDK imports pkg_resources

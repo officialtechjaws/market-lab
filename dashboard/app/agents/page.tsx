@@ -5,11 +5,12 @@ import { useState } from "react";
 import useSWR from "swr";
 import { fetcher, inr, tone, type StrategyItem } from "@/lib/api";
 import { ago, firm, istTime, type Activity, type Agent, type FirmStatus } from "@/lib/firm";
+import { useLive, useRefresh } from "@/lib/live";
 
 export default function AgentsPage() {
-  const { data: st, mutate: mst } = useSWR<FirmStatus>("/api/firm/status", fetcher, { refreshInterval: 2000 });
-  const { data: agents, mutate: mag } = useSWR<Agent[]>("/api/agents", fetcher, { refreshInterval: 3000 });
-  const { data: feed } = useSWR<Activity[]>("/api/activity?limit=60", fetcher, { refreshInterval: 2000 });
+  const { data: st, mutate: mst } = useSWR<FirmStatus>("/api/firm/status", fetcher, { refreshInterval: useRefresh(2000) });
+  const { data: agents, mutate: mag } = useSWR<Agent[]>("/api/agents", fetcher, { refreshInterval: useRefresh(3000) });
+  const { data: feed } = useSWR<Activity[]>("/api/activity?limit=60", fetcher, { refreshInterval: useRefresh(2000) });
   const [err, setErr] = useState<string | null>(null);
   const act = async (fn: () => Promise<unknown>) => {
     setErr(null);
@@ -98,6 +99,8 @@ function FirmPanel({ st, onAct }: { st: FirmStatus; onAct: (fn: () => Promise<un
   const [tf, setTf] = useState("5m");
   const [days, setDays] = useState(20);
   const [step, setStep] = useState(2);
+  const [kind, setKind] = useState<"replay" | "live">("replay");
+  const { prices } = useLive();
   const prog = st.replay_progress;
   const tiles: [string, string, string][] = [
     ["Equity ₹", inr(st.funds.equity), ""],
@@ -114,18 +117,29 @@ function FirmPanel({ st, onAct }: { st: FirmStatus; onAct: (fn: () => Promise<un
           <div key={k}><div className="label">{k}</div><div className={`num text-lg font-bold ${c}`}>{v}</div></div>
         ))}
       </div>
+      {Object.keys(prices).length > 0 && (
+        <div className="flex flex-wrap gap-x-4 gap-y-1 border-t border-line pt-2 text-xs">
+          <span className="label">Last price</span>
+          {Object.entries(prices).sort().map(([k, v]) => <span key={k}><b>{k}</b> <span className="num">{v.toFixed(2)}</span></span>)}
+        </div>
+      )}
       <div className="flex flex-wrap items-end gap-3 border-t border-line pt-3">
         {st.running ? (
           <>
             <div className="text-sm">
               <b className="text-emerald-700">Running</b> · {st.feed.kind} {st.feed.source} {st.feed.timeframe} · {st.feed.symbols?.join(", ")}
               {prog && <span className="text-muted"> · bar {prog[0]} / {prog[1]}</span>}
+              {st.live && <span className="text-muted"> · {st.live.ticks} ticks, last {ago(st.live.last_tick_at)}</span>}
             </div>
             <button className="btn-ghost ml-auto" onClick={() => onAct(firm.stop)}>Pause agents</button>
           </>
         ) : (
           <>
-            <div><div className="label">Data feed</div>
+            <div><div className="label">Feed</div>
+              <select className="input mt-1 w-40" value={kind} onChange={(e) => { const k = e.target.value as "replay" | "live"; setKind(k); if (k === "live") { setSrc("fyers"); setStep(1); setDays(10); } }}>
+                <option value="replay">Replay (any time)</option><option value="live">Live FYERS ticks</option>
+              </select></div>
+            <div><div className="label">{kind === "live" ? "Warm-up history" : "Data"}</div>
               <select className="input mt-1 w-36" value={src} onChange={(e) => setSrc(e.target.value)}>
                 <option value="sample">sample (synthetic)</option><option value="csv">csv uploads</option><option value="yahoo">yahoo</option><option value="fyers">fyers history</option>
               </select></div>
@@ -136,12 +150,13 @@ function FirmPanel({ st, onAct }: { st: FirmStatus; onAct: (fn: () => Promise<un
             <div><div className="label">History days</div><input type="number" className="input mt-1 w-24" value={days} onChange={(e) => setDays(+e.target.value)} /></div>
             <div><div className="label">Sec / bar</div><input type="number" step="0.5" className="input mt-1 w-20" value={step} onChange={(e) => setStep(+e.target.value)} /></div>
             <button className="btn-primary" disabled={st.halted}
-              onClick={() => onAct(() => firm.start({ source: src, timeframe: tf, days, step_seconds: step }))}>
-              ▶ Start paper trading (replay)
+              onClick={() => onAct(() => firm.start({ source: src, timeframe: tf, days, step_seconds: step, feed: kind }))}>
+              ▶ Start paper trading ({kind})
             </button>
             <p className="w-full text-xs text-muted">
               Replay steps through stored bars one at a time so you can watch the whole pipeline at any hour. Agents only act on
-              bars of their own timeframe. Real-time FYERS streaming arrives in Phase 5. {st.halted && <b className="text-red-700">Kill switch active: reset it on the Risk page.</b>}
+              bars of their own timeframe. <b>Live</b> streams real FYERS ticks during market hours (needs today&apos;s FYERS
+              token in .env) and still trades on the <b>paper</b> broker. {st.halted && <b className="text-red-700">Kill switch active: reset it on the Risk page.</b>}
             </p>
           </>
         )}

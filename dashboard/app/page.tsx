@@ -5,15 +5,16 @@ import useSWR from "swr";
 import { RunsTable } from "@/components/RunsTable";
 import { fetcher, inr, tone, type RunSummary, type StrategyItem } from "@/lib/api";
 import { type Activity, type Approval, type FirmStatus, istTime } from "@/lib/firm";
+import { useRefresh } from "@/lib/live";
 
 export default function Overview() {
   const { data: runs } = useSWR<RunSummary[]>("/api/backtests?limit=500", fetcher);
   const { data: strategies } = useSWR<StrategyItem[]>("/api/strategies", fetcher);
   const done = runs?.filter((r) => r.status === "done") ?? [];
   const tested = new Set(done.map((r) => r.strategy.id));
-  const { data: st } = useSWR<FirmStatus>("/api/firm/status", fetcher, { refreshInterval: 3000 });
-  const { data: pending } = useSWR<Approval[]>("/api/approvals?status=pending", fetcher, { refreshInterval: 3000 });
-  const { data: feed } = useSWR<Activity[]>("/api/activity?limit=12", fetcher, { refreshInterval: 3000 });
+  const { data: st } = useSWR<FirmStatus>("/api/firm/status", fetcher, { refreshInterval: useRefresh(3000) });
+  const { data: pending } = useSWR<Approval[]>("/api/approvals?status=pending", fetcher, { refreshInterval: useRefresh(3000) });
+  const { data: feed } = useSWR<Activity[]>("/api/activity?limit=12", fetcher, { refreshInterval: useRefresh(3000) });
   const openPos = st ? Math.round(st.funds.exposure) : 0;
 
   return (

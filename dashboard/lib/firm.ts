@@ -12,7 +12,8 @@ export type RiskConfig = {
 export type FirmStatus = {
   mode: string; broker: string; running: boolean; halted: boolean; tick: number; sim_time: string | null;
   feed: { source?: string; timeframe?: string; symbols?: string[]; bars?: number; kind?: string };
-  replay_progress: [number, number] | null; funds: Funds; day_pnl: number; total_pnl: number; risk: RiskConfig;
+  replay_progress: [number, number] | null; live: { ticks: number; last_tick_at: string | null; ltp: Record<string, number> } | null;
+  housekeeper: boolean; funds: Funds; day_pnl: number; total_pnl: number; risk: RiskConfig;
   reconcile: { ts?: string; ok?: boolean; diff?: Record<string, { ours: number; broker: number }> }; agents_loaded: string[];
 };
 export type AgentStats = {
@@ -44,6 +45,7 @@ export type ProposalRow = {
   id: number; agent_id: string; symbol: string; side: string; qty: number; status: string; ltp: number | null;
   created_at: string; proposal: Proposal; verdict: string | null; reasons: string[];
 };
+export type TelegramInfo = { enabled: boolean; hint?: string; chat_id?: string; running?: boolean; sent?: number; tracked_approvals?: number; last_error?: string | null };
 export type Activity = { id: number; ts: string; agent_id: string; level: "info" | "warn" | "error"; kind: string; message: string };
 export type AuditRow = { id: number; ts: string; actor: string; action: string; entity: string; entity_id: string; data: Record<string, unknown>; hash: string };
 
@@ -59,7 +61,7 @@ async function send<T>(path: string, body?: unknown, method = "POST"): Promise<T
 }
 
 export const firm = {
-  start: (b: { source: string; timeframe: string; days?: number | null; step_seconds: number }) => send<FirmStatus>("/api/firm/start", b),
+  start: (b: { source: string; timeframe: string; days?: number | null; step_seconds: number; feed?: "replay" | "live" }) => send<FirmStatus>("/api/firm/start", b),
   stop: () => send<FirmStatus>("/api/firm/stop"),
   reconcile: () => send<FirmStatus["reconcile"]>("/api/firm/reconcile"),
   createAgent: (b: unknown) => send<Agent>("/api/agents", b),
@@ -68,6 +70,7 @@ export const firm = {
   reject: (id: number, note = "") => send<Approval>(`/api/approvals/${id}/reject`, { note }),
   saveRisk: (cfg: RiskConfig) => send<RiskConfig>("/api/risk/config", cfg, "PUT"),
   kill: (reason: string) => send<{ cancelled_orders: number; squared_off: number; positions_left: string[]; errors: string[] }>("/api/killswitch", { confirm: "KILL", reason }),
+  telegramTest: () => send<{ ok: boolean }>("/api/telegram/test"),
   reset: (reason: string) => send<FirmStatus>("/api/killswitch/reset", { confirm: "RESET", reason }),
 };
 

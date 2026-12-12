@@ -9,6 +9,7 @@ def client(tmp_path_factory):
     mp = pytest.MonkeyPatch()
     mp.setenv("DATABASE_URL", f"sqlite:///{tmp / 'firm.db'}")
     mp.setenv("REDIS_URL", "")
+    mp.setenv("TELEGRAM_BOT_TOKEN", "")
     from firm import config
     from firm.data import providers as P
     config.settings.cache_clear()
@@ -85,3 +86,10 @@ def test_websocket_streams_events(client):
     with client.websocket_connect("/api/ws") as ws:
         first = ws.receive_json()
         assert "kind" in first and "id" in first
+
+
+def test_phase4_routes(client):
+    assert client.get("/api/telegram").json()["enabled"] is False
+    assert client.post("/api/telegram/test").status_code == 400
+    assert client.get("/api/firm/status").json()["housekeeper"] is True
+    assert client.get("/api/health").json()["version"] == "0.4.0"

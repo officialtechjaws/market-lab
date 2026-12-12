@@ -38,15 +38,26 @@ async def lifespan(app: FastAPI):
     app.state.svc = Services(make_session_factory(st.database_url))
     await run_in_threadpool(app.state.svc.seed_builtins)
     app.state.firm = Firm(app.state.svc.sf, EventBus.connect(st.redis_url), mode="paper", claude_model=st.claude_model,
-                          anthropic_api_key=st.anthropic_api_key)
+                          anthropic_api_key=st.anthropic_api_key, fyers_app_id=st.fyers_app_id,
+                          fyers_access_token=st.fyers_access_token)
     if st.mode == "live":
         log.warning("MODE=live is set, but live trading arrives in Phase 5: the firm runs on the PAPER broker")
+    app.state.firm.start_housekeeper(reconcile_every_s=st.reconcile_interval_s)
+    app.state.telegram = None
+    if st.telegram_bot_token and st.telegram_chat_id:
+        from firm.notify.telegram import TelegramBot
+        app.state.telegram = TelegramBot(app.state.firm, st.telegram_bot_token, st.telegram_chat_id,
+                                         st.telegram_allowed_user_ids or None, notify_fills=st.telegram_notify_fills)
+        app.state.telegram.start()
     yield
+    if app.state.telegram:
+        app.state.telegram.stop()
+    app.state.firm.stop_housekeeper()
     app.state.firm.stop(by="system", reason="API shutting down")
     app.state.svc.pool.shutdown(wait=False, cancel_futures=True)
 
 
-app = FastAPI(title="AI Firm API", version="0.3.0", lifespan=lifespan)
+app = FastAPI(title="AI Firm API", version="0.4.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=settings().cors_origins, allow_methods=["*"], allow_headers=["*"])
 app.include_router(firm_router)
 

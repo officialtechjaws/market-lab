@@ -1,7 +1,8 @@
 """One trading cycle as a LangGraph state graph.
 
     market ──(bar closed)──> strategies -> research -> risk -> execute -> monitor -> END
-       └────(replay over)──> END
+       ├──(live, no bar closed yet: prices only)──> monitor -> END
+       └──(feed over)──> END
 
 Agents only pass data along the edges: proposals flow from the proposers to the risk node, approved proposal ids flow
 to the execute node. Only the execute and monitor nodes reach the broker, and only through the execution agent."""
@@ -19,6 +20,7 @@ if TYPE_CHECKING:
 
 class CycleState(TypedDict, total=False):
     done: bool
+    idle: bool
     ts: str
     proposals: list[TradeProposal]
     approved: list[int]
@@ -52,7 +54,8 @@ def build_graph(firm: Firm):
                      ("execute", execute), ("monitor", monitor)):
         g.add_node(name, fn)
     g.add_edge(START, "market")
-    g.add_conditional_edges("market", lambda st: END if st.get("done") else "strategies", {END: END, "strategies": "strategies"})
+    g.add_conditional_edges("market", lambda st: END if st.get("done") else "monitor" if st.get("idle") else "strategies",
+                            {END: END, "strategies": "strategies", "monitor": "monitor"})
     g.add_edge("strategies", "research")
     g.add_edge("research", "risk")
     g.add_edge("risk", "execute")

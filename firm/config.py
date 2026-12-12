@@ -28,6 +28,11 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""                          # research agent (optional)
     claude_model: str = "claude-sonnet-5-5"              # owner chose a cheaper model; claude-haiku-5-5 is cheaper still
     replay_step_seconds: float = 2.0
+    reconcile_interval_s: float = 60.0                  # wall-clock reconcile, also when the agents are paused
+    telegram_bot_token: str = ""                        # Phase 4: approve / reject from your phone
+    telegram_chat_id: str = ""
+    telegram_allowed_user_ids: list[int] = Field(default_factory=list)   # empty = only the chat id itself
+    telegram_notify_fills: bool = False
 
 
 @lru_cache(maxsize=1)

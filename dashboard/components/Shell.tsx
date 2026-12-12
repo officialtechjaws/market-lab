@@ -4,8 +4,9 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState } from "react";
 import useSWR from "swr";
-import { fetcher } from "@/lib/api";
 import { firm, type Approval, type FirmStatus } from "@/lib/firm";
+import { fetcher, inr, tone } from "@/lib/api";
+import { LiveDot, LiveProvider, useRefresh } from "@/lib/live";
 
 const NAV: { href: string; label: string; soon?: string; badge?: "approvals" }[] = [
   { href: "/", label: "Overview" },
@@ -22,11 +23,15 @@ const NAV: { href: string; label: string; soon?: string; badge?: "approvals" }[]
 const RESEARCH = process.env.NEXT_PUBLIC_RESEARCH_URL ?? "http://localhost:8810";
 
 export function Shell({ children }: { children: React.ReactNode }) {
+  return <LiveProvider><Frame>{children}</Frame></LiveProvider>;
+}
+
+function Frame({ children }: { children: React.ReactNode }) {
   const path = usePathname();
   const [open, setOpen] = useState(false);
   const { data: health, error } = useSWR<{ mode: string; version: string }>("/api/health", fetcher, { refreshInterval: 15000 });
-  const { data: st } = useSWR<FirmStatus>("/api/firm/status", fetcher, { refreshInterval: 3000 });
-  const { data: pending } = useSWR<Approval[]>("/api/approvals?status=pending", fetcher, { refreshInterval: 3000 });
+  const { data: st } = useSWR<FirmStatus>("/api/firm/status", fetcher, { refreshInterval: useRefresh(3000) });
+  const { data: pending } = useSWR<Approval[]>("/api/approvals?status=pending", fetcher, { refreshInterval: useRefresh(3000) });
 
   return (
     <div className="min-h-screen md:grid md:grid-cols-[230px_1fr]">
@@ -57,15 +62,22 @@ export function Shell({ children }: { children: React.ReactNode }) {
       </aside>
 
       <div className="min-w-0">
-        <header className="sticky top-0 z-20 flex items-center gap-3 border-b border-line bg-white/90 px-4 py-2.5 backdrop-blur md:px-6">
+        <header className="sticky top-0 z-20 flex items-center gap-2 sm:gap-3 border-b border-line bg-white/90 px-4 py-2.5 backdrop-blur md:px-6">
           <button className="btn-ghost px-2.5 py-1.5 md:hidden" onClick={() => setOpen((o) => !o)} aria-label="Menu">☰</button>
           <ModeBadge mode={health?.mode} offline={!!error} />
           {st?.halted && <Link href="/risk" className="rounded-full bg-red-600 px-3 py-1 text-xs font-bold text-white">HALTED</Link>}
           {st?.running && <span className="hidden rounded-full bg-blue-100 px-3 py-1 text-xs font-bold text-blue-800 sm:inline">AGENTS RUNNING</span>}
           {!!pending?.length && (
-            <Link href="/approvals" className="rounded-full bg-amber-400 px-3 py-1 text-xs font-bold text-slate-900">
-              {pending.length} to approve
+            <Link href="/approvals" className="whitespace-nowrap rounded-full bg-amber-400 px-3 py-1 text-xs font-bold text-slate-900">
+              {pending.length}<span className="hidden sm:inline"> to approve</span>
             </Link>
+          )}
+          <LiveDot />
+          {st && (
+            <span className="hidden text-xs lg:inline">
+              <span className="text-muted">Equity</span> <b className="num">₹{inr(st.funds.equity)}</b>
+              <span className="ml-3 text-muted">Today</span> <b className={`num ${tone(st.day_pnl)}`}>₹{inr(st.day_pnl)}</b>
+            </span>
           )}
           <div className="ml-auto" />
           <KillSwitch halted={!!st?.halted} />
@@ -81,7 +93,7 @@ function ModeBadge({ mode, offline }: { mode?: string; offline: boolean }) {
   if (!mode) return <span className="text-xs text-muted">connecting…</span>;
   const live = mode === "live";
   return (
-    <span className={`rounded-full px-3 py-1 text-xs font-bold ${live ? "bg-red-600 text-white" : "bg-emerald-100 text-emerald-800"}`}>
+    <span className={`whitespace-nowrap rounded-full px-3 py-1 text-xs font-bold ${live ? "bg-red-600 text-white" : "bg-emerald-100 text-emerald-800"}`}>
       {live ? "LIVE TRADING" : "PAPER MODE"}
     </span>
   );
@@ -107,11 +119,11 @@ function KillSwitch({ halted }: { halted: boolean }) {
     }
   };
   return (
-    <div className="relative">
-      <button onClick={() => { setOpen(true); setMsg(null); }}
-        className={`rounded-lg px-4 py-2 text-sm font-extrabold tracking-wide text-white shadow-md ring-2 md:px-6 ${halted ? "bg-red-900 ring-red-400" : "bg-red-600 ring-red-300 hover:bg-red-700"}`}
+    <div className="relative shrink-0">
+      <button aria-label="Kill switch" onClick={() => { setOpen(true); setMsg(null); }}
+        className={`whitespace-nowrap rounded-lg px-3 py-2 text-sm font-extrabold tracking-wide text-white shadow-md ring-2 md:px-6 ${halted ? "bg-red-900 ring-red-400" : "bg-red-600 ring-red-300 hover:bg-red-700"}`}
         title="Kill switch: cancel all orders, square off all positions, stop all agents">
-        ■ KILL SWITCH
+        ■ KILL<span className="hidden sm:inline"> SWITCH</span>
       </button>
       {open && (
         <div className="fixed inset-0 z-40 flex items-start justify-center bg-slate-900/50 p-4 pt-24" onClick={() => !busy && setOpen(false)}>

@@ -140,7 +140,9 @@ A separate FastAPI + Next.js app in `firm/` and `dashboard/` for writing, upload
 strategies on NSE data with Indian charges (STT, stamp duty, GST and the rest), next-bar-open fills, grid search
 and walk-forward. Uploaded code runs in a locked sandbox. Start it with `cp .env.example .env` (set
 `POSTGRES_PASSWORD`), then `docker compose up -d --build`, and open http://localhost:3000.
-Full guide, including how to write a strategy: [docs/FIRM.md](docs/FIRM.md). Paper mode only for now.
+Agents trade on a paper broker under a deterministic risk manager, with an approval queue (dashboard or Telegram
+buttons), a kill switch, a hash-chained audit log and a live (WebSocket) dashboard.
+Full guide, including how to write a strategy and set up Telegram: [docs/FIRM.md](docs/FIRM.md). Paper mode only for now.
 
 ## License
 MIT. See [LICENSE](LICENSE).

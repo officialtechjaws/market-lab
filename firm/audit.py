@@ -22,9 +22,14 @@ _lock = threading.RLock()
 @contextmanager
 def tx(sf) -> Iterator[Session]:
     """One audited transaction. The lock is held until COMMIT so two writers can never chain onto the same previous
-    hash. (The API runs as a single process; the firm's writes all go through here.)"""
+    hash. (The API runs as a single process; the firm's writes all go through here.) Callbacks put in
+    `s.info["after_commit"]` run after a successful commit."""
+    after: list = []
     with _lock, sf.begin() as s:
+        s.info["after_commit"] = after
         yield s
+    for fn in after:                    # e.g. bus events: listeners only hear about rows that are committed
+        fn()
 
 
 def _digest(prev: str, ts: datetime, actor: str, action: str, entity: str, entity_id: str, data: Any) -> str:

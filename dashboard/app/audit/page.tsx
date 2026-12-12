@@ -4,12 +4,13 @@ import { Fragment, useState } from "react";
 import useSWR from "swr";
 import { fetcher } from "@/lib/api";
 import { istTime, type Activity, type AuditRow } from "@/lib/firm";
+import { useRefresh } from "@/lib/live";
 
 export default function AuditPage() {
   const [filter, setFilter] = useState("");
   const { data: verify, mutate } = useSWR<{ ok: boolean; rows: number; broken_at?: number; head?: string }>("/api/audit/verify", fetcher);
-  const { data: rows } = useSWR<AuditRow[]>(`/api/audit?limit=300${filter ? `&action=${encodeURIComponent(filter)}` : ""}`, fetcher, { refreshInterval: 4000 });
-  const { data: feed } = useSWR<Activity[]>("/api/activity?limit=200", fetcher, { refreshInterval: 3000 });
+  const { data: rows } = useSWR<AuditRow[]>(`/api/audit?limit=300${filter ? `&action=${encodeURIComponent(filter)}` : ""}`, fetcher, { refreshInterval: useRefresh(4000) });
+  const { data: feed } = useSWR<Activity[]>("/api/activity?limit=200", fetcher, { refreshInterval: useRefresh(3000) });
   const [open, setOpen] = useState<number | null>(null);
 
   return (

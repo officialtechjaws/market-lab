@@ -3,8 +3,9 @@
 The `firm/` package and the `dashboard/` app add a strategy backtesting lab on top of Market Lab. The original
 Market Lab app (`app.py`, port 8810) keeps working unchanged; the firm reuses its indicator and swing-rule code.
 
-Status: **Phase 3 of 5.** Backtesting, paper-trading agents, the deterministic risk manager, the approval queue, the kill
-switch and the audit log work end to end. Telegram and real-time feeds arrive in Phase 4, live trading in Phase 5.
+Status: **Phase 4 of 5.** Backtesting, paper-trading agents, the deterministic risk manager, the approval queue, the kill
+switch, the audit log, the live dashboard (WebSocket), Telegram approvals and the real-time FYERS feed (paper) work.
+Live trading with real money arrives in Phase 5.
 The app runs in **paper mode** only; nothing here places real orders. See [demos/phase-3.md](demos/phase-3.md).
 
 ## Run it with Docker (recommended)
@@ -125,6 +126,30 @@ market data -> strategy agents / research agent -> risk manager -> execution (or
   and blocks trading until reset. Survives restarts.
 - Every proposal, decision, approval, order, fill, setting change and kill-switch action goes to the hash-chained
   `audit_log` table (`GET /api/audit/verify`).
+
+## Live dashboard, Telegram, real-time feed (Phase 4)
+
+- **Live updates**: the dashboard keeps one WebSocket to `/api/ws`. Every firm event (bar, proposal, risk verdict,
+  approval, order, fill, kill switch) refreshes the affected panels in about 0.3 s. The green **LIVE** dot in the header
+  shows it is connected; amber **POLLING** means the socket is down and it polls `/api/events` every 2 s instead.
+- **Housekeeper**: a wall-clock thread in the API. Every 2 s it expires unanswered approvals (= REJECT), and every
+  `RECONCILE_INTERVAL_S` (60 s) it reconciles our fills with the broker's positions, also while the agents are paused.
+  The result is on the Risk settings page.
+- **Telegram** (optional):
+  1. In Telegram open **@BotFather**, send `/newbot`, copy the token.
+  2. Send your new bot any message, then open `https://api.telegram.org/bot<TOKEN>/getUpdates` and copy
+     `"chat":{"id": …}`.
+  3. Put `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in `.env`, run `docker compose up -d api`.
+  4. Risk settings page → **Send test message**.
+
+  Approval requests arrive with **✅ Approve / ❌ Reject** buttons; the card is edited when the trade is decided
+  anywhere (dashboard, Telegram, expiry). Commands: `/status`, `/pending`, `/pause`, `/kill KILL <reason>`. Only your
+  chat (and `TELEGRAM_ALLOWED_USER_IDS`, if set) is obeyed; other users are ignored and logged. The bot uses long
+  polling, so no public URL or open port is needed.
+- **Real-time feed**: Agents page → Feed **Live FYERS ticks**. The API subscribes to the FYERS v3 data socket for the
+  agents' symbols, builds bars from ticks (a bar reaches a strategy only after it closes), and sends every tick price to
+  the **paper** broker so stops and targets fill realistically. Needs `FYERS_APP_ID` and today's `FYERS_ACCESS_TOKEN`
+  and market hours. Warm-up history comes from the chosen data source (use `fyers`).
 
 ## Safety notes
 

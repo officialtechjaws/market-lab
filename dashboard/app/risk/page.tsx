@@ -3,7 +3,8 @@
 import { useEffect, useState } from "react";
 import useSWR from "swr";
 import { fetcher, inr } from "@/lib/api";
-import { firm, type FirmStatus, type RiskConfig } from "@/lib/firm";
+import { ago, firm, type FirmStatus, type RiskConfig, type TelegramInfo } from "@/lib/firm";
+import { useRefresh } from "@/lib/live";
 
 type Field = { k: keyof RiskConfig; label: string; help: string; step?: number; kind?: "bool" | "list" | "opt" | "time" | "scope" };
 const FIELDS: Field[] = [
@@ -28,7 +29,7 @@ const FIELDS: Field[] = [
 ];
 
 export default function RiskPage() {
-  const { data: st, mutate } = useSWR<FirmStatus>("/api/firm/status", fetcher, { refreshInterval: 5000 });
+  const { data: st, mutate } = useSWR<FirmStatus>("/api/firm/status", fetcher, { refreshInterval: useRefresh(5000) });
   const [cfg, setCfg] = useState<RiskConfig | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   useEffect(() => { if (st && !cfg) setCfg(st.risk); }, [st, cfg]);
@@ -79,6 +80,48 @@ export default function RiskPage() {
         <button className="btn-primary" onClick={save}>Save risk settings</button>
         <button className="btn-ghost" onClick={() => setCfg(st.risk)}>Undo changes</button>
         {msg && <span className="text-sm">{msg}</span>}
+      </div>
+      <Monitoring st={st} />
+    </div>
+  );
+}
+
+function Monitoring({ st }: { st: FirmStatus }) {
+  const { data: tg, mutate } = useSWR<TelegramInfo>("/api/telegram", fetcher, { refreshInterval: 15000 });
+  const [msg, setMsg] = useState<string | null>(null);
+  const test = async () => {
+    setMsg(null);
+    try { await firm.telegramTest(); setMsg("Sent: check your Telegram."); } catch (e) { setMsg((e as Error).message); }
+    mutate();
+  };
+  const rec = st.reconcile;
+  return (
+    <div className="grid gap-3 md:grid-cols-2">
+      <div className="card space-y-2 text-sm">
+        <div className="label">Telegram approvals</div>
+        {tg?.enabled ? (
+          <>
+            <div><b className={tg.running ? "text-up" : "text-down"}>{tg.running ? "connected" : "stopped"}</b> · chat {tg.chat_id} · {tg.sent} messages sent · {tg.tracked_approvals} open cards</div>
+            {tg.last_error && <div className="text-xs text-red-700">Last error: {tg.last_error}</div>}
+            <button className="btn-ghost" onClick={test}>Send test message</button>
+            <p className="text-xs text-muted">Approval requests arrive with ✅ Approve / ❌ Reject buttons. Commands: /status /pending /pause /kill KILL reason.</p>
+          </>
+        ) : (
+          <p className="text-muted">Off. Create a bot with @BotFather, put <code>TELEGRAM_BOT_TOKEN</code> and your <code>TELEGRAM_CHAT_ID</code> in
+            <code> .env</code>, then restart the API (README → Telegram).</p>
+        )}
+        {msg && <div className="text-xs">{msg}</div>}
+      </div>
+      <div className="card space-y-1 text-sm">
+        <div className="label">Reconciliation (every minute, wall clock)</div>
+        <div>
+          <b className={rec?.ok === false ? "text-down" : "text-up"}>{rec?.ts ? (rec.ok ? "positions match the broker" : "MISMATCH") : "not run yet"}</b>
+          {rec?.ts && <span className="text-muted"> · {ago(rec.ts)}</span>}
+        </div>
+        {rec?.diff && Object.keys(rec.diff).length > 0 && (
+          <ul className="text-xs text-red-700">{Object.entries(rec.diff).map(([k, v]) => <li key={k}>{k}: ours {v.ours}, broker {v.broker}</li>)}</ul>
+        )}
+        <p className="text-xs text-muted">Runs even when the agents are paused; pending approvals also expire on time (= reject). Housekeeper {st.housekeeper ? "running" : "not running"}.</p>
       </div>
     </div>
   );

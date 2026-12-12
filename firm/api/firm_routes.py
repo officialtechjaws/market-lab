@@ -31,6 +31,7 @@ class StartIn(BaseModel):
     timeframe: Literal["1m", "5m", "15m", "60m", "1d"] = "5m"
     days: int | None = Field(default=None, ge=5, le=3650)
     step_seconds: float = Field(default=2.0, ge=0, le=60)
+    feed: Literal["replay", "live"] = "replay"           # live = real-time FYERS ticks (market hours), still PAPER
 
 
 @router.get("/firm/status")
@@ -40,7 +41,8 @@ def firm_status(request: Request) -> dict[str, Any]:
 
 @router.post("/firm/start")
 async def firm_start(body: StartIn, request: Request):
-    return await run_in_threadpool(F(request).start, body.source, body.timeframe, body.days, body.step_seconds)
+    return await run_in_threadpool(lambda: F(request).start(body.source, body.timeframe, body.days, body.step_seconds,
+                                                            feed=body.feed))
 
 
 @router.post("/firm/stop")
@@ -161,9 +163,8 @@ def get_proposal(pid: int, request: Request):
 
 @router.get("/approvals")
 def list_approvals(request: Request, status: str | None = None, limit: int = Query(100, le=1000)):
-    f = F(request)
-    f.expire_approvals()
-    with f.sf() as s:
+    f = F(request)              # no expire_approvals() here: it needs the firm lock (held during a cycle); the
+    with f.sf() as s:           # housekeeper expires approvals every 2 s, and decide() re-checks expiry itself
         q = select(ApprovalRow).order_by(ApprovalRow.id.desc()).limit(limit)
         if status:
             q = q.where(ApprovalRow.status == status.upper())
@@ -278,6 +279,24 @@ def activity(request: Request, limit: int = Query(100, le=1000), agent: str | No
 @router.get("/events")
 def events(request: Request, after: int = 0, limit: int = Query(200, le=2000)):
     return F(request).bus.since(after, limit)
+
+
+# ------------------------------------------------------------------------------------------------ telegram
+@router.get("/telegram")
+def telegram_status(request: Request):
+    bot = getattr(request.app.state, "telegram", None)
+    return bot.info() if bot else {"enabled": False, "hint": "set TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID in .env, then restart"}
+
+
+@router.post("/telegram/test")
+async def telegram_test(request: Request):
+    bot = getattr(request.app.state, "telegram", None)
+    if not bot:
+        raise HTTPException(400, "Telegram is not configured")
+    out = await run_in_threadpool(bot.send_text, "👋 Test message from the AI Firm dashboard.")
+    if not out:
+        raise HTTPException(502, f"Telegram send failed: {bot.last_error}")
+    return {"ok": True}
 
 
 @router.websocket("/ws")

@@ -45,6 +45,7 @@ from firm.risk.rules import AccountState, PositionView, RiskConfig, RiskDecision
 from firm.sandbox.runner import run_job
 
 from .execution import ExecutionAgent
+from .live_feed import FyersTickSource, LiveFeed, TickSource
 from .market_data import ReplayFeed
 from .proposers import AgentSpec, ResearchAgent, StrategyAgent
 
@@ -66,7 +67,7 @@ def _aware(dt: datetime) -> datetime:
 class Firm:
     def __init__(self, sf, bus: EventBus | None = None, broker: Broker | None = None, runner=run_job,
                  llm_client: Any = None, claude_model: str = "claude-sonnet-5-5", mode: str = "paper",
-                 anthropic_api_key: str = ""):
+                 anthropic_api_key: str = "", fyers_app_id: str = "", fyers_access_token: str = ""):
         self.sf, self.bus = sf, bus or EventBus()
         self.runner, self.llm_client, self.claude_model, self.mode = runner, llm_client, claude_model, mode
         self.anthropic_api_key = anthropic_api_key
@@ -78,7 +79,7 @@ class Firm:
         self.fills: queue.Queue[tuple[BrokerOrder, Fill]] = queue.Queue()
         if hasattr(self.broker, "listeners"):
             self.broker.listeners.append(lambda o, f: self.fills.put((o, f)))
-        self.feed: ReplayFeed | None = None
+        self.feed: ReplayFeed | LiveFeed | None = None
         self.feed_info: dict[str, Any] = {}
         self.agents: dict[str, StrategyAgent | ResearchAgent] = {}
         self.running = False
@@ -92,6 +93,10 @@ class Firm:
         self.entry_tick: dict[str, int] = {}
         self.owner: dict[str, str] = {}                     # symbol -> agent that opened the position
         self.last_reconcile: dict[str, Any] = {}
+        self.fyers_app_id, self.fyers_token = fyers_app_id, fyers_access_token
+        self.housekeeper: threading.Thread | None = None
+        self.hk_stop = threading.Event()
+        self.hk_last_reconcile = 0.0
         self._restore()
         from .graph import build_graph
         self.graph = build_graph(self)
@@ -111,7 +116,12 @@ class Firm:
 
     def event(self, s, agent_id: str, kind: str, message: str, level: str = "info", data: dict | None = None) -> None:
         s.add(AgentEvent(agent_id=agent_id, kind=kind, message=message, level=level, data=data or {}))
-        self.bus.publish(kind, {"message": message, "level": level, **(data or {})}, agent_id=agent_id)
+        payload = {"message": message, "level": level, **(data or {})}
+        after = s.info.get("after_commit")
+        if after is None:
+            self.bus.publish(kind, payload, agent_id=agent_id)
+        else:                                   # publish once the row is committed, so readers can fetch it
+            after.append(lambda: self.bus.publish(kind, payload, agent_id=agent_id))
 
     def note(self, agent_id: str, kind: str, message: str, level: str = "info", data: dict | None = None) -> None:
         with audit.tx(self.sf) as s:
@@ -196,7 +206,10 @@ class Firm:
 
     # ================================================================================== run control
     def start(self, source: str = "sample", timeframe: str = "5m", days: int | None = None, step_seconds: float = 2.0,
-              background: bool = True, by: str = "dashboard") -> dict[str, Any]:
+              background: bool = True, by: str = "dashboard", feed: str = "replay",
+              tick_source: TickSource | None = None) -> dict[str, Any]:
+        """feed="replay": step through stored bars (any time of day). feed="live": real-time FYERS ticks during market
+        hours; `source` is then where the warm-up history comes from. Both trade on the PAPER broker."""
         with self.lock:
             if self.halted:
                 raise ValueError("kill switch is active; reset it first")
@@ -207,16 +220,24 @@ class Firm:
                 raise ValueError("enable at least one agent first")
             tf = Timeframe(timeframe)
             symbols = sorted({sym for a in self.agents.values() for sym in a.symbols})
-            self.feed = ReplayFeed.load(source, symbols, tf, days)
-            self.feed_info = {"source": source, "timeframe": tf.value, "symbols": symbols, "bars": len(self.feed.times),
-                              "start_index": self.feed.start_index, "kind": "replay"}
-            self.step_s = max(0.0, float(step_seconds))
+            if feed == "live":
+                src = tick_source or FyersTickSource(self.fyers_app_id, self.fyers_token)
+                self.feed = LiveFeed.open(src, symbols, tf, warmup_source=source, warmup_days=days or 10)
+                self.feed_info = {"source": source, "timeframe": tf.value, "symbols": symbols, "kind": "live"}
+                self.step_s = max(0.2, float(step_seconds))
+            elif feed == "replay":
+                self.feed = ReplayFeed.load(source, symbols, tf, days)
+                self.feed_info = {"source": source, "timeframe": tf.value, "symbols": symbols, "bars": len(self.feed.times),
+                                  "start_index": self.feed.start_index, "kind": "replay"}
+                self.step_s = max(0.0, float(step_seconds))
+            else:
+                raise ValueError("feed must be replay or live")
             self.running = True
             with audit.tx(self.sf) as s:
                 for a in s.scalars(select(AgentRow).where(AgentRow.enabled.is_(True))):
                     a.status = "running"
                 audit.append(s, by, "firm.start", "firm", "", {**self.feed_info, "agents": list(self.agents), "mode": self.mode})
-                self.event(s, "FIRM", "firm", f"firm started (paper, replay {source} {tf.value}, {len(self.agents)} agents)")
+                self.event(s, "FIRM", "firm", f"firm started (paper, {feed} {source} {tf.value}, {len(self.agents)} agents)")
             if background:
                 self.thread = threading.Thread(target=self._loop, name="firm-loop", daemon=True)
                 self.thread.start()
@@ -226,6 +247,8 @@ class Firm:
         with self.lock:
             was = self.running
             self.running = False
+            if isinstance(self.feed, LiveFeed):
+                self.feed.stop()
             with audit.tx(self.sf) as s:
                 for a in s.scalars(select(AgentRow).where(AgentRow.status == "running")):
                     a.status = "stopped"
@@ -255,21 +278,44 @@ class Firm:
     # ================================================================================== graph nodes
     def node_market(self) -> dict[str, Any]:
         assert self.feed is not None
+        if isinstance(self.feed, LiveFeed):
+            return self._market_live(self.feed)
         tick = self.feed.next()
         if tick is None:
             return {"done": True}
         self.tick_no += 1
-        self.sim_now = _aware(tick.ts)
-        day = self.sim_now.astimezone(IST).date().isoformat()
-        if day != self.day:
-            self.day, self.squared = day, set()
-            self.day_start_equity = self._equity()
+        self._set_clock(_aware(tick.ts))
         for sym, b in tick.bars.items():
             path = [b["open"], b["low"], b["high"]] if b["close"] >= b["open"] else [b["open"], b["high"], b["low"]]
             for px in [*path, b["close"]]:
                 if hasattr(self.broker, "on_price"):
                     self.broker.on_price(sym, px, tick.ts)
         self.bus.set_prices({s: b["close"] for s, b in tick.bars.items()})
+        self.bus.publish("bar", {"ts": tick.ts.isoformat(), "bars": tick.bars}, agent_id="MARKET")
+        return {"done": False, "ts": tick.ts.isoformat()}
+
+    def _set_clock(self, now: datetime) -> None:
+        self.sim_now = now
+        day = now.astimezone(IST).date().isoformat()
+        if day != self.day:
+            self.day, self.squared = day, set()
+            self.day_start_equity = self._equity()
+
+    def _market_live(self, feed: LiveFeed) -> dict[str, Any]:
+        """Every tick price goes to the paper broker; strategies only run when a bar has closed."""
+        self.tick_no += 1
+        self._set_clock(now_utc())                          # live: the risk rules use the real clock
+        last: dict[str, float] = {}
+        for sym, px, ts in feed.drain_prices():
+            if hasattr(self.broker, "on_price"):
+                self.broker.on_price(sym, px, ts)
+            last[sym] = px
+        self.bus.set_prices(last)
+        if feed.done:
+            return {"done": True}
+        tick = feed.next()
+        if tick is None:
+            return {"done": False, "idle": True}
         self.bus.publish("bar", {"ts": tick.ts.isoformat(), "bars": tick.bars}, agent_id="MARKET")
         return {"done": False, "ts": tick.ts.isoformat()}
 
@@ -398,7 +444,7 @@ class Firm:
                     s.flush()
                     audit.append(s, "RISK", "approval.request", "approval", ap.id, {"proposal_id": row.id, "expires_at": ap.expires_at})
                     self.event(s, "RISK", "approval", f"approval needed for #{row.id}: {side} {p.qty} {p.symbol}",
-                               data={"approval_id": ap.id, "proposal_id": row.id})
+                               data={"approval_id": ap.id, "proposal_id": row.id, "status": "PENDING"})
                 return row.id, d
 
     def decide(self, approval_id: int, approve: bool, by: str = "dashboard", note: str = "") -> dict[str, Any]:
@@ -429,7 +475,8 @@ class Firm:
                 audit.append(s, by, "approval.approve" if ok else "approval.reject", "approval", ap.id,
                              {"proposal_id": prop.id, "note": ap.note, "requested": "approve" if approve else "reject"})
                 self.event(s, "HUMAN", "approval", f"#{prop.id} {'approved' if ok else 'rejected'} by {by}" +
-                           (f" (risk re-check failed: {'; '.join(recheck)})" if recheck else ""), data={"approval_id": ap.id})
+                           (f" (risk re-check failed: {'; '.join(recheck)})" if recheck else ""),
+                           data={"approval_id": ap.id, "proposal_id": prop.id, "status": ap.status})
                 pid = prop.id
             if ok:
                 self.execute(pid, by=by)
@@ -445,7 +492,8 @@ class Firm:
                     if prop:
                         prop.status = "expired"
                     audit.append(s, "system", "approval.expire", "approval", ap.id, {"proposal_id": ap.proposal_id})
-                    self.event(s, "RISK", "approval", f"approval for #{ap.proposal_id} expired: treated as REJECT", level="warn")
+                    self.event(s, "RISK", "approval", f"approval for #{ap.proposal_id} expired: treated as REJECT", level="warn",
+                               data={"approval_id": ap.id, "proposal_id": ap.proposal_id, "status": "EXPIRED"})
                     n += 1
         return n
 
@@ -639,6 +687,38 @@ class Firm:
             self.note("MONITOR", "reconcile", f"position mismatch with broker: {diff}", level="error", data={"diff": diff})
         return self.last_reconcile
 
+    # ================================================================================== wall-clock housekeeping
+    def housekeep_once(self, reconcile_every_s: float = 60.0) -> None:
+        """Runs on wall-clock time, whether or not the trading loop is running: approvals expire on time (expired =
+        REJECT) and positions are reconciled with the broker every minute."""
+        with self.lock:
+            self.expire_approvals()
+            if time.monotonic() - self.hk_last_reconcile >= reconcile_every_s:
+                self.hk_last_reconcile = time.monotonic()
+                self.sync_orders()
+                rec = self.reconcile()
+                f = self.broker.funds()
+                self.bus.publish("status", {"equity": f.get("equity"), "day_pnl": round(self._equity() - self.day_start_equity, 2),
+                                            "tick": self.tick_no, "reconcile_ok": rec["ok"], "running": self.running,
+                                            "halted": self.halted}, agent_id="MONITOR")
+
+    def start_housekeeper(self, interval_s: float = 2.0, reconcile_every_s: float = 60.0) -> None:
+        if self.housekeeper is not None and self.housekeeper.is_alive():
+            return
+        self.hk_stop.clear()
+
+        def run() -> None:
+            while not self.hk_stop.wait(interval_s):
+                try:
+                    self.housekeep_once(reconcile_every_s)
+                except Exception:                                   # noqa: BLE001 - never let housekeeping die
+                    log.exception("housekeeping failed")
+        self.housekeeper = threading.Thread(target=run, name="firm-housekeeper", daemon=True)
+        self.housekeeper.start()
+
+    def stop_housekeeper(self) -> None:
+        self.hk_stop.set()
+
     # ================================================================================== kill switch
     def kill(self, by: str = "dashboard", reason: str = "") -> dict[str, Any]:
         with self.lock:
@@ -734,7 +814,9 @@ class Firm:
         eq = self._equity()
         return {"mode": self.mode, "broker": self.broker.name, "running": self.running, "halted": self.halted,
                 "tick": self.tick_no, "sim_time": self.sim_now.isoformat() if self.sim_now else None, "feed": self.feed_info,
-                "replay_progress": [self.feed.pos, len(self.feed.times)] if self.feed else None,
+                "replay_progress": [self.feed.pos, len(self.feed.times)] if isinstance(self.feed, ReplayFeed) else None,
+                "live": self.feed.info() if isinstance(self.feed, LiveFeed) else None,
+                "housekeeper": self.housekeeper is not None and self.housekeeper.is_alive(),
                 "funds": f, "day_pnl": round(eq - self.day_start_equity, 2), "total_pnl": round(eq - self.risk_cfg.capital, 2),
                 "risk": self.risk_cfg.model_dump(mode="json"), "reconcile": self.last_reconcile,
                 "agents_loaded": list(self.agents)}

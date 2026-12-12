@@ -4,6 +4,7 @@ import { useState } from "react";
 import useSWR from "swr";
 import { fetcher, inr, tone } from "@/lib/api";
 import { firm, istTime, type FirmStatus, type Order, type Position, type ProposalRow } from "@/lib/firm";
+import { useRefresh } from "@/lib/live";
 
 const STATUS_C: Record<string, string> = {
   FILLED: "bg-emerald-100 text-emerald-800", PENDING: "bg-blue-100 text-blue-800", PARTIAL: "bg-indigo-100 text-indigo-800",
@@ -14,10 +15,10 @@ const STATUS_C: Record<string, string> = {
 const Pill = ({ s }: { s: string }) => <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${STATUS_C[s] ?? "bg-slate-100"}`}>{s}</span>;
 
 export default function OrdersPage() {
-  const { data: pos } = useSWR<Position[]>("/api/positions", fetcher, { refreshInterval: 2000 });
-  const { data: orders } = useSWR<Order[]>("/api/orders?limit=300", fetcher, { refreshInterval: 2000 });
-  const { data: props } = useSWR<ProposalRow[]>("/api/proposals?limit=100", fetcher, { refreshInterval: 3000 });
-  const { data: st, mutate } = useSWR<FirmStatus>("/api/firm/status", fetcher, { refreshInterval: 5000 });
+  const { data: pos } = useSWR<Position[]>("/api/positions", fetcher, { refreshInterval: useRefresh(2000) });
+  const { data: orders } = useSWR<Order[]>("/api/orders?limit=300", fetcher, { refreshInterval: useRefresh(2000) });
+  const { data: props } = useSWR<ProposalRow[]>("/api/proposals?limit=100", fetcher, { refreshInterval: useRefresh(3000) });
+  const { data: st, mutate } = useSWR<FirmStatus>("/api/firm/status", fetcher, { refreshInterval: useRefresh(5000) });
   const [tab, setTab] = useState<"orders" | "proposals">("orders");
   const open = pos?.filter((p) => p.qty) ?? [];
   const rec = st?.reconcile;

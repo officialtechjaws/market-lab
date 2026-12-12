@@ -4,10 +4,11 @@ import { useEffect, useState } from "react";
 import useSWR from "swr";
 import { fetcher, inr } from "@/lib/api";
 import { firm, istTime, secsLeft, type Approval } from "@/lib/firm";
+import { useRefresh } from "@/lib/live";
 
 export default function ApprovalsPage() {
-  const { data: pending, mutate } = useSWR<Approval[]>("/api/approvals?status=pending", fetcher, { refreshInterval: 2000 });
-  const { data: all, mutate: mAll } = useSWR<Approval[]>("/api/approvals?limit=50", fetcher, { refreshInterval: 5000 });
+  const { data: pending, mutate } = useSWR<Approval[]>("/api/approvals?status=pending", fetcher, { refreshInterval: useRefresh(2000) });
+  const { data: all, mutate: mAll } = useSWR<Approval[]>("/api/approvals?limit=50", fetcher, { refreshInterval: useRefresh(5000) });
   const [, tick] = useState(0);
   useEffect(() => { const t = setInterval(() => tick((x) => x + 1), 1000); return () => clearInterval(t); }, []);
   const done = () => { mutate(); mAll(); };
