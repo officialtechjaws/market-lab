@@ -17,19 +17,23 @@ const NAV: { href: string; label: string; soon?: string; badge?: "approvals" }[]
   { href: "/approvals", label: "Approval queue", badge: "approvals" },
   { href: "/orders", label: "Orders & positions" },
   { href: "/risk", label: "Risk settings" },
+  { href: "/live", label: "Live trading" },
   { href: "/audit", label: "Activity & audit log" },
 ];
 
 const RESEARCH = process.env.NEXT_PUBLIC_RESEARCH_URL ?? "http://localhost:8810";
 
 export function Shell({ children }: { children: React.ReactNode }) {
+  const path = usePathname();
+  if (path.startsWith("/login")) return <main className="mx-auto max-w-[1500px] p-4 md:p-6">{children}</main>;
   return <LiveProvider><Frame>{children}</Frame></LiveProvider>;
 }
 
 function Frame({ children }: { children: React.ReactNode }) {
   const path = usePathname();
   const [open, setOpen] = useState(false);
-  const { data: health, error } = useSWR<{ mode: string; version: string }>("/api/health", fetcher, { refreshInterval: 15000 });
+  const { data: health, error } = useSWR<{ mode: string; version: string }>("/api/health", fetcher, { refreshInterval: useRefresh(15000) });
+  const { data: auth } = useSWR<{ enabled: boolean; logged_in: boolean }>("/api/auth/status", fetcher);
   const { data: st } = useSWR<FirmStatus>("/api/firm/status", fetcher, { refreshInterval: useRefresh(3000) });
   const { data: pending } = useSWR<Approval[]>("/api/approvals?status=pending", fetcher, { refreshInterval: useRefresh(3000) });
 
@@ -55,6 +59,10 @@ function Frame({ children }: { children: React.ReactNode }) {
               </Link>
             );
           })}
+          {auth?.enabled && (
+            <button className="mt-2 rounded-lg px-3 py-2 text-left text-sm text-slate-300 hover:bg-slate-800"
+              onClick={async () => { await firm.logout(); location.href = "/login"; }}>Log out</button>
+          )}
           <a href={RESEARCH} target="_blank" rel="noreferrer" className="mt-4 rounded-lg px-3 py-2 text-sm text-slate-300 hover:bg-slate-800">
             Research (Market Lab) ↗
           </a>
@@ -93,9 +101,9 @@ function ModeBadge({ mode, offline }: { mode?: string; offline: boolean }) {
   if (!mode) return <span className="text-xs text-muted">connecting…</span>;
   const live = mode === "live";
   return (
-    <span className={`whitespace-nowrap rounded-full px-3 py-1 text-xs font-bold ${live ? "bg-red-600 text-white" : "bg-emerald-100 text-emerald-800"}`}>
+    <Link href="/live" className={`whitespace-nowrap rounded-full px-3 py-1 text-xs font-bold ${live ? "bg-red-600 text-white" : "bg-emerald-100 text-emerald-800"}`}>
       {live ? "LIVE TRADING" : "PAPER MODE"}
-    </span>
+    </Link>
   );
 }
 

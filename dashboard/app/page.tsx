@@ -21,7 +21,7 @@ export default function Overview() {
     <div className="space-y-5">
       <div>
         <h1 className="text-2xl font-extrabold tracking-tight">Overview</h1>
-        <p className="text-sm text-muted">Paper trading only in this phase: no real orders are placed.</p>
+        <p className="text-sm text-muted">{st?.mode === "live" ? <b className="text-red-700">LIVE: real orders go to FYERS.</b> : "Paper trading: no real orders are placed. Live trading is armed on the Live trading page."}</p>
       </div>
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">

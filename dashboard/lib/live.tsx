@@ -5,6 +5,7 @@
 // /api/events?after=<last id> every 2 s, so nothing is ever missed.
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import { useSWRConfig } from "swr";
+import { authGuard } from "./api";
 
 export type FirmEvent = { id: number; ts: string; kind: string; agent_id: string; data: Record<string, unknown> & { message?: string; level?: string } };
 type Live = { mode: "connecting" | "live" | "polling"; events: FirmEvent[]; prices: Record<string, number>; last: FirmEvent | null };
@@ -23,6 +24,7 @@ const AFFECTS: Record<string, string[]> = {
   order: ["/api/orders", "/api/positions", "/api/agents"],
   fill: ["/api/orders", "/api/positions", "/api/agents", "/api/fills", "/api/firm/status"],
   killswitch: ["/api/"],
+  live: ["/api/"],
   firm: ["/api/firm/status", "/api/agents"],
   config: ["/api/risk", "/api/firm/status"],
   error: ["/api/agents"],
@@ -72,6 +74,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
       const tick = async () => {
         try {
           const r = await fetch(`/api/events?after=${lastId.current}&limit=500`);
+          authGuard(r);
           if (r.ok) onEvents(await r.json());
         } catch { /* API down: the header shows it */ }
       };
@@ -113,7 +116,7 @@ export function LiveProvider({ children }: { children: React.ReactNode }) {
 export function LiveDot() {
   const { mode } = useLive();
   const c = mode === "live" ? "bg-emerald-500" : mode === "polling" ? "bg-amber-400" : "bg-slate-300";
-  const label = mode === "live" ? "LIVE" : mode === "polling" ? "POLLING" : "…";
+  const label = mode === "live" ? "REAL-TIME" : mode === "polling" ? "POLLING" : "…";   // not "LIVE": that word means real money
   return (
     <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-600" title={mode === "live" ? "Real-time updates over WebSocket" : "WebSocket unavailable: polling every 2 s"}>
       <span className={`relative h-2.5 w-2.5 rounded-full ${c}`}>

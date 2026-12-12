@@ -272,7 +272,7 @@ def test_fyers_errors():
 
 
 def test_fyers_books():
-    b, _ = fy({
+    b, http = fy({
         ("GET", "/orders"): Resp(200, {"s": "ok", "orderBook": [
             {"id": "1", "symbol": "NSE:SBIN-EQ", "side": 1, "qty": 10, "filledQty": 4, "status": 6, "type": 1,
              "orderTag": "ST001", "productType": "INTRADAY", "tradedPrice": 500, "limitPrice": 501},
@@ -289,9 +289,54 @@ def test_fyers_books():
     assert o2.status is OrderStatus.FILLED and o2.segment is Segment.FUT and o2.side is Side.SELL
     (p,) = b.positions()
     assert p.qty == 4 and p.unrealized == 20
-    assert b.funds() == {"Total Balance": 12345.5}
-    assert b.cancel_order("1").order_id == "1"
+    f = b.funds()
+    assert f["Total Balance"] == 12345.5 and f["capital"] == 12345.5 and f["unrealized"] == 20
+    assert f["equity"] == 12365.5 and f["exposure"] == 2020
+    assert b.ltp("SBIN") == 505 and b.ltp("TCS") is None
+    gets = sum(1 for c in http.calls if c[0] == "GET")
+    b.orders(), b.positions(), b.funds()                        # served from the short read cache
+    assert sum(1 for c in http.calls if c[0] == "GET") == gets
+    assert b.cancel_order("1").order_id == "1"                  # cancel invalidates the cache -> fresh order book
+    assert sum(1 for c in http.calls if c[0] == "GET") == gets + 1
     with pytest.raises(BrokerError):
         b.cancel_order("99")
     assert b.square_off_all() == []
+    assert http.calls[-1][0] == "DELETE" and http.calls[-1][2] == {"exit_all": 1}
+    assert http.calls[-1][3]["version"] == "3"
     assert _plain("NSE:SBIN-EQ") == "SBIN" and _plain("NSE:NIFTY26DECFUT") == "NSE:NIFTY26DECFUT"
+
+
+def test_fyers_login_helpers():
+    from firm.broker.fyers import auth_url, exchange_auth_code
+    u = auth_url("APP-100", "https://firm.example/api/fyers/callback", "abc")
+    assert u.startswith("https://api-t1.fyers.in/api/v3/generate-authcode?") and "client_id=APP-100" in u
+    assert "response_type=code" in u and "state=abc" in u and "redirect_uri=https%3A%2F%2Ffirm.example" in u
+
+    class C:
+        def __init__(self, resp):
+            self.resp, self.sent = resp, None
+
+        def post(self, url, json):
+            self.sent = (url, json)
+            return self.resp
+    import hashlib
+    c = C(Resp(200, {"s": "ok", "access_token": "TOKEN"}))
+    assert exchange_auth_code("APP-100", "SECRET", "CODE", client=c) == "TOKEN"
+    assert c.sent[0].endswith("/validate-authcode")
+    assert c.sent[1] == {"grant_type": "authorization_code", "code": "CODE",
+                         "appIdHash": hashlib.sha256(b"APP-100:SECRET").hexdigest()}
+    with pytest.raises(BrokerError, match="invalid"):
+        exchange_auth_code("A", "S", "C", client=C(Resp(200, {"s": "error", "message": "invalid auth code"})))
+    with pytest.raises(BrokerError, match="not JSON"):
+        exchange_auth_code("A", "S", "C", client=C(Resp(500, None)))
+
+
+def test_fyers_profile_and_order_limiter():
+    b, http = fy({("GET", "/profile"): Resp(200, {"s": "ok", "data": {"name": "OWNER"}}),
+                  ("POST", "/orders/sync"): Resp(200, {"s": "ok", "id": "1"})})
+    assert b.profile() == {"name": "OWNER"}
+    t = [0.0]
+    b.order_limiter = RateLimiter([(2, 1.0)], clock=lambda: t[0], sleep=lambda s: t.__setitem__(0, t[0] + s))
+    for i in range(3):
+        b.place_order(req(client_id=f"x{i}"))
+    assert t[0] >= 1.0                                          # third order waited for the 1-second window

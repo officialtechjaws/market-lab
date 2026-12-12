@@ -7,6 +7,7 @@ import csv
 import io
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile
@@ -16,6 +17,7 @@ from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 
 from firm.agents.firm import Firm
+from firm.auth import Auth, AuthMiddleware
 from firm.backtest.engine import BacktestConfig
 from firm.backtest.optimize import OBJECTIVES, combos
 from firm.bus import EventBus
@@ -26,6 +28,8 @@ from firm.data import providers as P
 from firm.db.models import make_session_factory
 
 from .firm_routes import router as firm_router
+from .live_routes import FyersSession
+from .live_routes import router as live_router
 from .service import Services
 
 log = logging.getLogger("firm.api")
@@ -35,13 +39,21 @@ log = logging.getLogger("firm.api")
 async def lifespan(app: FastAPI):
     st = settings()
     P.DATA_DIR.mkdir(parents=True, exist_ok=True)
-    app.state.svc = Services(make_session_factory(st.database_url))
+    from firm.db.migrate import upgrade
+    if st.database_url.startswith("sqlite"):
+        Path(st.database_url.removeprefix("sqlite:///")).parent.mkdir(parents=True, exist_ok=True)
+    await run_in_threadpool(upgrade, st.database_url)               # Alembic: schema changes never lose data
+    app.state.svc = Services(make_session_factory(st.database_url, create=False))
     await run_in_threadpool(app.state.svc.seed_builtins)
     app.state.firm = Firm(app.state.svc.sf, EventBus.connect(st.redis_url), mode="paper", claude_model=st.claude_model,
                           anthropic_api_key=st.anthropic_api_key, fyers_app_id=st.fyers_app_id,
-                          fyers_access_token=st.fyers_access_token)
+                          fyers_access_token=st.fyers_access_token, allow_live=st.mode == "live")
+    app.state.auth = Auth(st.auth_password_hash, st.auth_totp_secret, st.session_hours)
+    app.state.fyers = FyersSession(st.fyers_app_id, st.fyers_secret_key, st.fyers_redirect_uri, st.fyers_access_token)
+    if not app.state.auth.enabled:
+        log.warning("owner login is OFF (no AUTH_PASSWORD_HASH): keep the API on localhost; LIVE cannot be armed")
     if st.mode == "live":
-        log.warning("MODE=live is set, but live trading arrives in Phase 5: the firm runs on the PAPER broker")
+        log.warning("MODE=live: live trading can be armed from the dashboard (starts on PAPER until you confirm)")
     app.state.firm.start_housekeeper(reconcile_every_s=st.reconcile_interval_s)
     app.state.telegram = None
     if st.telegram_bot_token and st.telegram_chat_id:
@@ -57,9 +69,11 @@ async def lifespan(app: FastAPI):
     app.state.svc.pool.shutdown(wait=False, cancel_futures=True)
 
 
-app = FastAPI(title="AI Firm API", version="0.4.0", lifespan=lifespan)
+app = FastAPI(title="AI Firm API", version="0.5.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=settings().cors_origins, allow_methods=["*"], allow_headers=["*"])
 app.include_router(firm_router)
+app.include_router(live_router)
+app.add_middleware(AuthMiddleware, auth_getter=lambda scope: getattr(scope["app"].state, "auth", None))
 
 
 def svc(request: Request) -> Services:
@@ -78,9 +92,9 @@ async def _bad(_: Request, e: ValueError):
 
 # ---------------------------------------------------------------------------------------------- meta
 @app.get("/api/health")
-def health() -> dict[str, Any]:
-    # trading always runs on the paper broker in this phase, whatever MODE says (live gate: Phase 5)
-    return {"ok": True, "mode": "paper", "requested_mode": settings().mode, "version": app.version}
+def health(request: Request) -> dict[str, Any]:
+    firm = getattr(request.app.state, "firm", None)
+    return {"ok": True, "mode": firm.mode if firm else "paper", "requested_mode": settings().mode, "version": app.version}
 
 
 @app.get("/api/charges/defaults")

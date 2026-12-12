@@ -75,6 +75,16 @@ services:
     ports: ["127.0.0.1:3000:3000"]
     restart: unless-stopped
 
+  caddy:                                  # HTTPS for a VPS: docker compose --profile https up -d   (set DOMAIN in .env)
+    profiles: [https]
+    image: caddy:2-alpine
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    volumes: ["./docker/Caddyfile:/etc/caddy/Caddyfile:ro", "caddydata:/data", "caddyconfig:/config"]
+    ports: ["80:80", "443:443"]
+    depends_on: [dashboard]
+    restart: unless-stopped
+
   research:                               # the original Market Lab dashboard, unchanged
     profiles: [research]
     build: *pybuild
@@ -90,6 +100,8 @@ secrets:
     file: ${EXTRA_CA_CERT:-/dev/null}
 
 volumes:
+  caddydata: {}
+  caddyconfig: {}
   pgdata: {}
   redisdata: {}
   firmdata: {}

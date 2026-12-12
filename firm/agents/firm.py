@@ -27,6 +27,7 @@ from firm import audit
 from firm.broker.base import Broker, BrokerOrder, Fill, OrderRequest, clean_tag
 from firm.broker.paper import PaperBroker, _Pos
 from firm.bus import EventBus
+from firm.core.charges import ChargesCalculator
 from firm.core.models import OrderType, Segment, Side, Timeframe, TradeProposal
 from firm.db.models import (
     AgentEvent,
@@ -53,6 +54,7 @@ log = logging.getLogger("firm")
 IST = ZoneInfo("Asia/Kolkata")
 OPEN = ("NEW", "PENDING", "PARTIAL")
 SQUAREOFF = (15, 15)
+LIVE_CONFIRM = "TRADE REAL MONEY"
 ENTRY_TIMEOUT_TICKS = 3
 
 
@@ -67,7 +69,8 @@ def _aware(dt: datetime) -> datetime:
 class Firm:
     def __init__(self, sf, bus: EventBus | None = None, broker: Broker | None = None, runner=run_job,
                  llm_client: Any = None, claude_model: str = "claude-sonnet-5-5", mode: str = "paper",
-                 anthropic_api_key: str = "", fyers_app_id: str = "", fyers_access_token: str = ""):
+                 anthropic_api_key: str = "", fyers_app_id: str = "", fyers_access_token: str = "",
+                 allow_live: bool = False):
         self.sf, self.bus = sf, bus or EventBus()
         self.runner, self.llm_client, self.claude_model, self.mode = runner, llm_client, claude_model, mode
         self.anthropic_api_key = anthropic_api_key
@@ -75,6 +78,10 @@ class Firm:
         self.risk_cfg = RiskConfig.model_validate(self._get("risk_config", {}))
         self.halted = bool(self._get("halted", False))
         self.broker = broker or PaperBroker(capital=self.risk_cfg.capital)
+        self.paper_broker = self.broker
+        self.allow_live = allow_live                        # MODE=live in .env (the UI confirmation is arm_live)
+        self.live_since: datetime | None = None
+        self.calc = ChargesCalculator()
         self.exec = ExecutionAgent(self.broker)
         self.fills: queue.Queue[tuple[BrokerOrder, Fill]] = queue.Queue()
         if hasattr(self.broker, "listeners"):
@@ -215,6 +222,8 @@ class Firm:
                 raise ValueError("kill switch is active; reset it first")
             if self.running:
                 raise ValueError("already running")
+            if self.mode == "live" and feed != "live":
+                raise ValueError("LIVE mode trades on real-time FYERS ticks only (feed=live)")
             self._load_agents()
             if not self.agents:
                 raise ValueError("enable at least one agent first")
@@ -237,7 +246,7 @@ class Firm:
                 for a in s.scalars(select(AgentRow).where(AgentRow.enabled.is_(True))):
                     a.status = "running"
                 audit.append(s, by, "firm.start", "firm", "", {**self.feed_info, "agents": list(self.agents), "mode": self.mode})
-                self.event(s, "FIRM", "firm", f"firm started (paper, {feed} {source} {tf.value}, {len(self.agents)} agents)")
+                self.event(s, "FIRM", "firm", f"firm started ({self.mode.upper()}, {feed} {source} {tf.value}, {len(self.agents)} agents)")
             if background:
                 self.thread = threading.Thread(target=self._loop, name="firm-loop", daemon=True)
                 self.thread.start()
@@ -411,7 +420,7 @@ class Firm:
         return AccountState(now=self.sim_now or now_utc(), realized_today=eq - self.day_start_equity,
                             total_pnl=eq - self.risk_cfg.capital, positions=positions, trades_today=trades,
                             halted=self.halted, live=self.broker.live, has_backtest=has_bt,
-                            ltp=self.broker.ltp(p.symbol) if hasattr(self.broker, "ltp") else None)
+                            ltp=self._ltp(p.symbol))
 
     def submit_proposal(self, p: TradeProposal) -> tuple[int, RiskDecision]:
         """Persist a proposal, run the deterministic risk manager, queue for approval if needed."""
@@ -541,6 +550,10 @@ class Firm:
             else:
                 row.broker_order_id = bo.order_id
                 row.status, row.filled_qty, row.avg_price, row.message = bo.status.value, bo.filled_qty, bo.avg_price, bo.message
+                if not hasattr(self.broker, "listeners"):  # polled broker: sync_orders records the fills from the book
+                    row.filled_qty, row.avg_price = 0, None
+                    if row.status in ("FILLED", "PARTIAL"):
+                        row.status = "PENDING"
             if proposal_id and purpose in ("entry", "exit"):
                 prop = s.get(ProposalRow, proposal_id)
                 if prop:
@@ -568,8 +581,11 @@ class Firm:
                 except queue.Empty:
                     break
             with audit.tx(self.sf) as s:
-                for row in s.scalars(select(OrderRow).where(OrderRow.status.in_(OPEN), OrderRow.broker_order_id.is_not(None))):
+                for row in s.scalars(select(OrderRow).where(OrderRow.status.in_(OPEN), OrderRow.broker_order_id.is_not(None),
+                                                         OrderRow.broker == self.broker.name)):
                     bo = book.get(row.broker_order_id or "")
+                    if bo and not hasattr(self.broker, "listeners") and bo.filled_qty > row.filled_qty:
+                        new_fills.append((bo, self._fill_from_book(row, bo)))   # polled broker: fill = qty delta
                     if bo and (bo.status.value != row.status or bo.filled_qty != row.filled_qty):
                         old = row.status
                         row.status, row.filled_qty, row.avg_price = bo.status.value, bo.filled_qty, bo.avg_price
@@ -589,11 +605,28 @@ class Firm:
                     self.event(s, row.tag if row else bo.tag, "fill", f"filled {f.side.value} {f.qty} {f.symbol} @ {f.price}"
                                + (f" ({row.purpose})" if row else ""), data={"order_id": row.id if row else None})
 
+    def _fill_from_book(self, row: OrderRow, bo: BrokerOrder) -> Fill:
+        """A broker without push callbacks (FYERS REST): the new fill is the growth of filled_qty; its price follows
+        from the change of the average price. Charges are our estimate (the contract note is the final word)."""
+        delta = bo.filled_qty - row.filled_qty
+        avg_new, avg_old = bo.avg_price or 0.0, row.avg_price or 0.0
+        px = (avg_new * bo.filled_qty - avg_old * row.filled_qty) / delta if avg_old and row.filled_qty else avg_new
+        px = round(px or avg_new or self._ltp(bo.symbol) or 0.0, 2)
+        ch = round(self.calc.order(Segment(row.segment), Side(row.side), delta, px).total, 2) if px else 0.0
+        return Fill(order_id=bo.order_id, symbol=row.symbol, side=Side(row.side), qty=delta, price=px, ts=now_utc(), charges=ch)
+
+    def _ltp(self, symbol: str) -> float | None:
+        px = self.broker.ltp(symbol) if hasattr(self.broker, "ltp") else None
+        if not px and isinstance(self.feed, LiveFeed):
+            px = self.feed.ltp.get(symbol)
+        return px or None
+
     def protect_entries(self) -> None:
         """After an entry fills (fully, or partially and then cancelled), place its stop-loss and target orders."""
         with self.sf() as s:
             rows = list(s.scalars(select(OrderRow).where(OrderRow.purpose == "entry", OrderRow.filled_qty > 0,
-                                                         OrderRow.status.in_(("FILLED", "CANCELLED")))))
+                                                         OrderRow.status.in_(("FILLED", "CANCELLED")),
+                                                         OrderRow.broker == self.broker.name)))
             todo = []
             for r in rows:
                 if s.scalar(select(func.count()).select_from(OrderRow).where(OrderRow.client_id.in_((f"{r.client_id}s", f"{r.client_id}t")))):
@@ -620,7 +653,7 @@ class Firm:
     def cancel_stale_entries(self) -> None:
         with self.sf() as s:
             stale = [(r.id, r.broker_order_id, r.client_id) for r in s.scalars(select(OrderRow).where(
-                OrderRow.purpose == "entry", OrderRow.status.in_(("PENDING", "PARTIAL"))))
+                OrderRow.purpose == "entry", OrderRow.status.in_(("PENDING", "PARTIAL")), OrderRow.broker == self.broker.name))
                 if self.tick_no - self.entry_tick.get(r.client_id, self.tick_no) >= ENTRY_TIMEOUT_TICKS]
         for oid, boid, _ in stale:
             if boid:
@@ -631,7 +664,8 @@ class Firm:
         held = self._held()
         with self.sf() as s:
             rows = [(r.id, r.broker_order_id, r.symbol) for r in s.scalars(select(OrderRow).where(
-                OrderRow.purpose.in_(("stop", "target")), OrderRow.status.in_(("PENDING", "PARTIAL"))))]
+                OrderRow.purpose.in_(("stop", "target")), OrderRow.status.in_(("PENDING", "PARTIAL")),
+                OrderRow.broker == self.broker.name))]
         for oid, boid, sym in rows:
             if not held.get(sym) and boid:
                 self._cancel(oid, boid, "position closed (one-cancels-other)")
@@ -676,7 +710,10 @@ class Firm:
         """Positions implied by our recorded fills vs the broker's positions. Any mismatch is flagged."""
         with self.sf() as s:
             book: dict[str, _Pos] = defaultdict(lambda: _Pos(Segment.EQ_INTRADAY))
-            for f in s.scalars(select(FillRow).order_by(FillRow.id)):
+            q = select(FillRow).join(OrderRow, FillRow.order_id == OrderRow.id).where(OrderRow.broker == self.broker.name)
+            if self.mode == "live" and self.live_since:
+                q = q.where(FillRow.ts >= self.live_since)
+            for f in s.scalars(q.order_by(FillRow.id)):
                 book[f.symbol].apply(Side(f.side), f.qty, f.price)
         ours = {k: v.qty for k, v in book.items() if v.qty}
         theirs = self._held()
@@ -719,6 +756,66 @@ class Firm:
     def stop_housekeeper(self) -> None:
         self.hk_stop.set()
 
+    # ================================================================================== LIVE gate
+    def live_blockers(self) -> list[str]:
+        """Everything that must be true before real money can be traded (the dashboard shows this list)."""
+        out = []
+        if not self.allow_live:
+            out.append("MODE=live is not set in .env")
+        if self.running:
+            out.append("pause the agents first")
+        if self.halted:
+            out.append("the kill switch is active: reset it first")
+        with self.sf() as s:
+            bad = [a.id for a in s.scalars(select(AgentRow).where(AgentRow.enabled.is_(True), AgentRow.kind == "strategy"))
+                   if not a.backtest_run_id]
+        if bad:
+            out.append(f"strategy agents without a saved backtest are enabled: {', '.join(bad)}")
+        return out
+
+    def arm_live(self, broker: Broker, confirm: str, by: str = "dashboard", extra_blockers: list[str] | None = None) -> dict[str, Any]:
+        with self.lock:
+            if self.mode == "live":
+                raise ValueError("LIVE is already armed")
+            blockers = [*(extra_blockers or []), *self.live_blockers()]
+            if not getattr(broker, "live", False):
+                blockers.append("the broker is not a live broker")
+            if confirm != LIVE_CONFIRM:
+                blockers.append(f"type exactly: {LIVE_CONFIRM}")
+            if blockers:
+                with audit.tx(self.sf) as s:
+                    audit.append(s, by, "live.arm_refused", "firm", "", {"blockers": blockers})
+                raise ValueError("cannot go live: " + "; ".join(blockers))
+            with audit.tx(self.sf) as s:                  # paper orders stay with the paper broker; stop tracking them
+                for row in s.scalars(select(OrderRow).where(OrderRow.status.in_(OPEN), OrderRow.broker == self.paper_broker.name)):
+                    row.status, row.message = "CANCELLED", "switched to LIVE"
+            self.broker, self.exec, self.mode = broker, ExecutionAgent(broker), "live"
+            self.live_since = now_utc()
+            self.squared, self.entry_tick, self.owner = set(), {}, {}
+            self.day_start_equity = self._equity()
+            with audit.tx(self.sf) as s:
+                audit.append(s, by, "live.arm", "firm", "", {"broker": broker.name, "equity": self.day_start_equity})
+                self.event(s, "FIRM", "live", f"LIVE TRADING ARMED by {by}: real orders go to {broker.name}", level="warn")
+            return self.status()
+
+    def disarm_live(self, by: str = "dashboard", reason: str = "") -> dict[str, Any]:
+        """Back to paper. Only when flat with no open orders: use the kill switch to get flat first."""
+        with self.lock:
+            if self.mode != "live":
+                raise ValueError("LIVE is not armed")
+            if self.running:
+                raise ValueError("pause the agents first")
+            open_pos = [p.symbol for p in self.broker.positions() if p.qty]
+            open_orders = [o.order_id for o in self.broker.orders() if o.status.is_open]
+            if open_pos or open_orders:
+                raise ValueError(f"not flat (positions {open_pos}, open orders {len(open_orders)}): use the kill switch first")
+            self.broker, self.exec, self.mode, self.live_since = self.paper_broker, ExecutionAgent(self.paper_broker), "paper", None
+            self.day_start_equity = self._equity()
+            with audit.tx(self.sf) as s:
+                audit.append(s, by, "live.disarm", "firm", "", {"reason": reason})
+                self.event(s, "FIRM", "live", f"back to PAPER (by {by})" + (f": {reason}" if reason else ""))
+            return self.status()
+
     # ================================================================================== kill switch
     def kill(self, by: str = "dashboard", reason: str = "") -> dict[str, Any]:
         with self.lock:
@@ -745,6 +842,11 @@ class Firm:
                 if o["status"] == "REJECTED":
                     errors.append(f"{p.symbol}: {o['message']}")
             self.sync_orders()
+            if self.broker.live and [p for p in self.broker.positions() if p.qty]:
+                try:                                       # last resort: the broker's own "exit all positions"
+                    self.broker.square_off_all(tag="KILLSWITCH")
+                except Exception as e:                     # noqa: BLE001
+                    errors.append(f"exit all: {e}")
             with audit.tx(self.sf) as s:
                 for row in s.scalars(select(OrderRow).where(OrderRow.status.in_(OPEN))):
                     row.status, row.message = "CANCELLED", "kill switch"
@@ -813,6 +915,7 @@ class Firm:
         f = self.broker.funds()
         eq = self._equity()
         return {"mode": self.mode, "broker": self.broker.name, "running": self.running, "halted": self.halted,
+                "allow_live": self.allow_live, "live_since": self.live_since.isoformat() if self.live_since else None,
                 "tick": self.tick_no, "sim_time": self.sim_now.isoformat() if self.sim_now else None, "feed": self.feed_info,
                 "replay_progress": [self.feed.pos, len(self.feed.times)] if isinstance(self.feed, ReplayFeed) else None,
                 "live": self.feed.info() if isinstance(self.feed, LiveFeed) else None,

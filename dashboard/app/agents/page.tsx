@@ -99,7 +99,7 @@ function FirmPanel({ st, onAct }: { st: FirmStatus; onAct: (fn: () => Promise<un
   const [tf, setTf] = useState("5m");
   const [days, setDays] = useState(20);
   const [step, setStep] = useState(2);
-  const [kind, setKind] = useState<"replay" | "live">("replay");
+  const [kind, setKind] = useState<"replay" | "live">(st.mode === "live" ? "live" : "replay");
   const { prices } = useLive();
   const prog = st.replay_progress;
   const tiles: [string, string, string][] = [
@@ -137,7 +137,7 @@ function FirmPanel({ st, onAct }: { st: FirmStatus; onAct: (fn: () => Promise<un
           <>
             <div><div className="label">Feed</div>
               <select className="input mt-1 w-40" value={kind} onChange={(e) => { const k = e.target.value as "replay" | "live"; setKind(k); if (k === "live") { setSrc("fyers"); setStep(1); setDays(10); } }}>
-                <option value="replay">Replay (any time)</option><option value="live">Live FYERS ticks</option>
+                <option value="replay" disabled={st.mode === "live"}>Replay (any time)</option><option value="live">Live FYERS ticks</option>
               </select></div>
             <div><div className="label">{kind === "live" ? "Warm-up history" : "Data"}</div>
               <select className="input mt-1 w-36" value={src} onChange={(e) => setSrc(e.target.value)}>

@@ -92,4 +92,4 @@ def test_phase4_routes(client):
     assert client.get("/api/telegram").json()["enabled"] is False
     assert client.post("/api/telegram/test").status_code == 400
     assert client.get("/api/firm/status").json()["housekeeper"] is True
-    assert client.get("/api/health").json()["version"] == "0.4.0"
+    assert client.get("/api/health").json()["version"] == "0.5.0"

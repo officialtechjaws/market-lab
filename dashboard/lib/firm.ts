@@ -1,5 +1,5 @@
 // Phase 3: agents, approvals, orders, risk, kill switch.
-import { fetcher } from "./api";
+import { authGuard, fetcher } from "./api";
 
 export type Funds = { capital: number; realized: number; unrealized: number; charges: number; equity: number; exposure: number };
 export type RiskConfig = {
@@ -13,7 +13,7 @@ export type FirmStatus = {
   mode: string; broker: string; running: boolean; halted: boolean; tick: number; sim_time: string | null;
   feed: { source?: string; timeframe?: string; symbols?: string[]; bars?: number; kind?: string };
   replay_progress: [number, number] | null; live: { ticks: number; last_tick_at: string | null; ltp: Record<string, number> } | null;
-  housekeeper: boolean; funds: Funds; day_pnl: number; total_pnl: number; risk: RiskConfig;
+  housekeeper: boolean; allow_live: boolean; live_since: string | null; funds: Funds; day_pnl: number; total_pnl: number; risk: RiskConfig;
   reconcile: { ts?: string; ok?: boolean; diff?: Record<string, { ours: number; broker: number }> }; agents_loaded: string[];
 };
 export type AgentStats = {
@@ -46,11 +46,14 @@ export type ProposalRow = {
   created_at: string; proposal: Proposal; verdict: string | null; reasons: string[];
 };
 export type TelegramInfo = { enabled: boolean; hint?: string; chat_id?: string; running?: boolean; sent?: number; tracked_approvals?: number; last_error?: string | null };
+export type FyersInfo = { configured: boolean; logged_in: boolean; since: string | null; name: string | null; redirect_uri: string; app_id: string; last_error: string | null };
+export type LiveStatus = { mode: "paper" | "live"; allow_live: boolean; live_since: string | null; blockers: string[]; confirm_phrase: string; fyers: FyersInfo };
 export type Activity = { id: number; ts: string; agent_id: string; level: "info" | "warn" | "error"; kind: string; message: string };
 export type AuditRow = { id: number; ts: string; actor: string; action: string; entity: string; entity_id: string; data: Record<string, unknown>; hash: string };
 
 async function send<T>(path: string, body?: unknown, method = "POST"): Promise<T> {
   const r = await fetch(path, { method, headers: { "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  if (!path.startsWith("/api/auth/")) authGuard(r);
   const text = await r.text();
   const j = text ? JSON.parse(text) : null;
   if (!r.ok) {
@@ -70,6 +73,12 @@ export const firm = {
   reject: (id: number, note = "") => send<Approval>(`/api/approvals/${id}/reject`, { note }),
   saveRisk: (cfg: RiskConfig) => send<RiskConfig>("/api/risk/config", cfg, "PUT"),
   kill: (reason: string) => send<{ cancelled_orders: number; squared_off: number; positions_left: string[]; errors: string[] }>("/api/killswitch", { confirm: "KILL", reason }),
+  login: (password: string, code: string) => send<{ ok: boolean }>("/api/auth/login", { password, code }),
+  logout: () => send<{ ok: boolean }>("/api/auth/logout"),
+  fyersLogin: () => send<{ url: string }>("/api/fyers/login", undefined, "GET"),
+  fyersCheck: () => send<{ ok: boolean; name: string }>("/api/fyers/check"),
+  arm: (confirm: string) => send<FirmStatus>("/api/live/arm", { confirm }),
+  disarm: (reason: string) => send<FirmStatus>("/api/live/disarm", { reason }),
   telegramTest: () => send<{ ok: boolean }>("/api/telegram/test"),
   reset: (reason: string) => send<FirmStatus>("/api/killswitch/reset", { confirm: "RESET", reason }),
 };

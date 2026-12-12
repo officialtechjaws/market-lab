@@ -59,8 +59,16 @@ export class ApiError extends Error {
   constructor(public status: number, message: string, public body?: unknown) { super(message); }
 }
 
+// Session expired / not logged in: go to the login page (once), then come back.
+export function authGuard(r: Response) {
+  if (r.status === 401 && typeof window !== "undefined" && !location.pathname.startsWith("/login")) {
+    location.href = `/login?next=${encodeURIComponent(location.pathname + location.search)}`;
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await fetch(path, { ...init, headers: { ...(init?.body && !(init.body instanceof FormData) ? { "content-type": "application/json" } : {}), ...init?.headers } });
+  if (!path.startsWith("/api/auth/")) authGuard(r);
   const text = await r.text();
   const body = text ? JSON.parse(text) : null;
   if (!r.ok) {

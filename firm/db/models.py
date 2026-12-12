@@ -230,10 +230,12 @@ class AuditLog(Base):
     hash: Mapped[str] = mapped_column(String(64), unique=True)
 
 
-def make_session_factory(url: str):
+def make_session_factory(url: str, create: bool = True):
+    """create=True: create missing tables directly (tests, quick dev). The API runs Alembic migrations instead."""
     kw: dict[str, Any] = {"pool_pre_ping": True}
     if url.startswith("sqlite"):
         kw["connect_args"] = {"check_same_thread": False}
     engine = create_engine(url, **kw)
-    Base.metadata.create_all(engine)
+    if create:
+        Base.metadata.create_all(engine)
     return sessionmaker(engine, expire_on_commit=False)

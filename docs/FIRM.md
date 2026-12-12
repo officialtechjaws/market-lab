@@ -1,12 +1,11 @@
-# AI Firm: backtesting lab (Phase 2)
+# AI Firm: user guide
 
 The `firm/` package and the `dashboard/` app add a strategy backtesting lab on top of Market Lab. The original
 Market Lab app (`app.py`, port 8810) keeps working unchanged; the firm reuses its indicator and swing-rule code.
 
-Status: **Phase 4 of 5.** Backtesting, paper-trading agents, the deterministic risk manager, the approval queue, the kill
-switch, the audit log, the live dashboard (WebSocket), Telegram approvals and the real-time FYERS feed (paper) work.
-Live trading with real money arrives in Phase 5.
-The app runs in **paper mode** only; nothing here places real orders. See [demos/phase-3.md](demos/phase-3.md).
+Status: **all 5 phases built.** Backtesting, agents, the deterministic risk manager, approvals (dashboard + Telegram),
+the kill switch, the audit log, the real-time dashboard, the FYERS tick feed, owner login and the live-trading gate.
+The app starts in **paper mode**. Real orders need the steps in [DEPLOY.md](DEPLOY.md). Demos: [demos/](demos/).
 
 ## Run it with Docker (recommended)
 
@@ -153,9 +152,12 @@ market data -> strategy agents / research agent -> risk manager -> execution (or
 
 ## Safety notes
 
-- Default `MODE=paper`. Live mode will need the config flag **and** a UI confirmation, plus a saved backtest for the
-  strategy (Phase 5).
-- Secrets live only in `.env`, which is git-ignored. The sandbox container never receives `.env`.
-- Static IP / VPS deployment and SEBI algo rules (order tags, rate limits) are covered in Phase 5 docs. Short version:
-  run the stack on a VPS with a fixed public IP, whitelist that IP in the FYERS app settings, and keep ports 3000/8000
-  behind an HTTPS reverse proxy with login.
+- Default `MODE=paper`. `MODE=live` only *allows* live trading; it is armed on the **Live trading** page after owner
+  login, today's FYERS login, a saved backtest for every enabled strategy agent, paused agents, a reset kill switch,
+  and typing `TRADE REAL MONEY`. Arming is audited and never survives a restart. Back to paper needs you flat (use the
+  kill switch).
+- Owner login: password (scrypt) + TOTP, generated with `python -m firm.auth`; the API refuses every `/api` call and
+  the WebSocket without a session. Without `AUTH_PASSWORD_HASH` the API is open: localhost development only.
+- Secrets live only in `.env`, which is git-ignored. The daily FYERS token is kept in memory, never on disk. The sandbox
+  container never receives `.env`.
+- VPS, static IP, HTTPS and the SEBI algo rules: [DEPLOY.md](DEPLOY.md).

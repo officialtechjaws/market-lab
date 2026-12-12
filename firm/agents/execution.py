@@ -31,6 +31,8 @@ class ExecutionAgent:
                     self.sleep(self.backoff * 2 ** (attempt - 1))
             except (BrokerError, ValueError, TimeoutError) as e:
                 return None, attempt, str(e)
+            except Exception as e:                                  # noqa: BLE001 - never retried: state unknown
+                return None, attempt, f"unexpected {type(e).__name__}: {e} (check the broker's order book)"
         return None, self.retries + 1, f"gave up after {self.retries + 1} attempts: {err}"
 
     def cancel(self, order_id: str) -> tuple[BrokerOrder | None, str]:
@@ -44,4 +46,6 @@ class ExecutionAgent:
                 self.sleep(self.backoff * 2 ** attempt)
             except BrokerError as e:
                 return None, str(e)
+            except Exception as e:                                  # noqa: BLE001
+                return None, f"unexpected {type(e).__name__}: {e}"
         return None, "cancel failed"
