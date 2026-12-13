@@ -1,6 +1,6 @@
 [project]
 name = "market-lab-firm"
-version = "0.2.0"
+version = "0.5.0"
 description = "Market Lab + AI Firm: strategy backtesting and (paper-first) multi-agent trading for Indian markets"
 requires-python = ">=3.11"
 license = { text = "MIT" }
