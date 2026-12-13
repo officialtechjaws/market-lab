@@ -1,6 +1,7 @@
 .venv/
 __pycache__/
-data/
+# Market Lab cache / SQLite: root only (firm/data/ is source code)
+/data/
 *.pyc
 .DS_Store
 # your own API keys never leave your computer
