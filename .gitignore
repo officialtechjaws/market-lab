@@ -1,9 +1,20 @@
 .venv/
 __pycache__/
-data/
+# Market Lab cache / SQLite: root only (firm/data/ is source code)
+/data/
 *.pyc
 .DS_Store
 # your own API keys never leave your computer
 settings.json
 secrets.json
 .env
+# AI Firm
+dashboard/node_modules/
+dashboard/.next/
+.coverage
+coverage.xml
+htmlcov/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dashboard/tsconfig.tsbuildinfo

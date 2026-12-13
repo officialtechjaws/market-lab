@@ -562,4 +562,4 @@ if __name__ == "__main__":
             if isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
                 return                      # a browser tab closed or reloaded: nothing to report
             super().handle_error(request, client_address)
-    Server(("127.0.0.1", PORT), Handler).serve_forever()
+    Server((os.environ.get("MARKETLAB_HOST", "127.0.0.1"), PORT), Handler).serve_forever()

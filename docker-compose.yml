@@ -1,0 +1,109 @@
+# AI Firm on Market Lab.   cp .env.example .env  &&  docker compose up -d --build
+# Dashboard: http://localhost:3000   API docs: http://localhost:8000/docs   Research (original app): --profile research
+# Ports are bound to 127.0.0.1 on purpose: on a VPS, put Caddy/nginx with HTTPS + login in front (see README).
+name: ai-firm
+
+x-build: &pybuild
+  context: .
+  dockerfile: docker/python.Dockerfile
+  network: host
+  secrets: [extra_ca]
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: firm
+      POSTGRES_USER: firm
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U firm -d firm"]
+      interval: 5s
+      retries: 20
+    restart: unless-stopped
+
+  redis:                                  # agent bus from Phase 3
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes: [redisdata:/data]
+    restart: unless-stopped
+
+  # Runs uploaded strategy code. NO network, NO secrets (no env_file), read-only filesystem, capped memory/processes.
+  sandbox:
+    build: *pybuild
+    image: ai-firm-python
+    command: ["python", "-m", "firm.sandbox.server"]
+    network_mode: none
+    read_only: true
+    tmpfs: ["/tmp:size=256m"]
+    volumes: [sandbox-sock:/run/sandbox]
+    environment:
+      SANDBOX_SOCKET: /run/sandbox/sandbox.sock
+    user: "10001"
+    mem_limit: 3g
+    pids_limit: 128
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  api:
+    build: *pybuild
+    image: ai-firm-python
+    env_file: .env
+    environment:
+      DATABASE_URL: postgresql+psycopg://firm:${POSTGRES_PASSWORD}@postgres:5432/firm
+      REDIS_URL: redis://redis:6379/0
+      SANDBOX_SOCKET: /run/sandbox/sandbox.sock
+      FIRM_DATA_DIR: /app/data
+    volumes: [firmdata:/app/data, sandbox-sock:/run/sandbox]
+    depends_on:
+      postgres: {condition: service_healthy}
+      sandbox: {condition: service_started}
+    ports: ["127.0.0.1:8000:8000"]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: docker/dashboard.Dockerfile
+      network: host
+      secrets: [extra_ca]
+      args: {API_URL: "http://api:8000"}
+    depends_on: [api]
+    ports: ["127.0.0.1:3000:3000"]
+    restart: unless-stopped
+
+  caddy:                                  # HTTPS for a VPS: docker compose --profile https up -d   (set DOMAIN in .env)
+    profiles: [https]
+    image: caddy:2-alpine
+    environment:
+      DOMAIN: ${DOMAIN:-localhost}
+    volumes: ["./docker/Caddyfile:/etc/caddy/Caddyfile:ro", "caddydata:/data", "caddyconfig:/config"]
+    ports: ["80:80", "443:443"]
+    depends_on: [dashboard]
+    restart: unless-stopped
+
+  research:                               # the original Market Lab dashboard, unchanged
+    profiles: [research]
+    build: *pybuild
+    image: ai-firm-python
+    command: ["python", "-u", "app.py"]
+    environment: {MARKETLAB_HOST: 0.0.0.0}
+    volumes: [researchdata:/app/data]
+    ports: ["127.0.0.1:8810:8810"]
+    restart: unless-stopped
+
+secrets:
+  extra_ca:                               # build-time only; empty unless EXTRA_CA_CERT points at a CA file
+    file: ${EXTRA_CA_CERT:-/dev/null}
+
+volumes:
+  caddydata: {}
+  caddyconfig: {}
+  pgdata: {}
+  redisdata: {}
+  firmdata: {}
+  researchdata: {}
+  sandbox-sock: {}

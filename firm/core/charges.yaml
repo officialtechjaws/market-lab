@@ -1,0 +1,46 @@
+# Indian statutory + broker charges, per segment. ALL values are editable in the UI per backtest run.
+# Rates are fractions of turnover unless the key ends in _rs (rupees). "buy"/"sell" = side the rate applies to.
+#
+# !! VERIFY BEFORE LIVE USE !!  Statutory rates change (e.g. STT on F&O was revised in Oct-2024 and again by
+# Budget 2026). Check the current NSE/MCX circulars and your broker's charges page and update this file;
+# bump `version` and `effective_from` so saved backtests record which table they used.
+version: "2026.04-draft"
+effective_from: "2026-04-01"
+gst_pct: 18.0                     # on brokerage + exchange txn + SEBI fee (+ DP charge)
+sebi_fee: 0.000001                # Rs 10 per crore, both sides
+segments:
+  EQ_INTRADAY:
+    brokerage_pct: 0.0003         # 0.03% per order ...
+    brokerage_max_rs: 20.0        # ... capped at Rs 20 per order
+    stt: {buy: 0.0, sell: 0.00025}
+    exchange_txn: 0.0000297       # NSE, both sides
+    stamp: {buy: 0.00003, sell: 0.0}
+    dp_charge_rs: 0.0
+  EQ_DELIVERY:
+    brokerage_pct: 0.0003
+    brokerage_max_rs: 20.0
+    stt: {buy: 0.001, sell: 0.001}
+    exchange_txn: 0.0000297
+    stamp: {buy: 0.00015, sell: 0.0}
+    dp_charge_rs: 15.93           # per scrip per sell day (depository + broker), GST applies
+  FUT:
+    brokerage_pct: 0.0003
+    brokerage_max_rs: 20.0
+    stt: {buy: 0.0, sell: 0.0005}  # Budget 2026 rate (was 0.02%) - verify
+    exchange_txn: 0.0000173
+    stamp: {buy: 0.00002, sell: 0.0}
+    dp_charge_rs: 0.0
+  OPT:                             # turnover = premium x qty
+    brokerage_pct: 1.0             # options are usually flat per order: cap does the work
+    brokerage_max_rs: 20.0
+    stt: {buy: 0.0, sell: 0.0015}  # Budget 2026 rate on premium (was 0.1%) - verify
+    exchange_txn: 0.0003503
+    stamp: {buy: 0.00003, sell: 0.0}
+    dp_charge_rs: 0.0
+  COMMODITY_FUT:
+    brokerage_pct: 0.0003
+    brokerage_max_rs: 20.0
+    stt: {buy: 0.0, sell: 0.0001}  # CTT on non-agri commodity futures
+    exchange_txn: 0.000021         # MCX - verify per contract
+    stamp: {buy: 0.00002, sell: 0.0}
+    dp_charge_rs: 0.0

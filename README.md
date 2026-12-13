@@ -135,5 +135,42 @@ NSE's public website (index members, quotes, company filings), Yahoo Finance (pr
 Download the new ZIP, extract it, copy your old `data` folder into the new folder (keeps your history, backtest and
 saved keys), then run `install.bat` (Windows) or `bash install.sh` (Mac) once: the new version needs one more library.
 
+## AI Firm: backtesting + multi-agent trading for NSE (FYERS)
+
+A FastAPI + Next.js app in `firm/` and `dashboard/`, built on top of Market Lab (which keeps working unchanged).
+
+- **Backtesting**: write or upload a `Strategy(BaseStrategy)`; it runs in a locked sandbox on NSE data with Indian
+  charges (STT, stamp duty, exchange, SEBI, GST), next-bar-open fills (no look-ahead), metrics, charts, a trade log
+  with CSV export, run comparison, grid search and walk-forward.
+- **Agents**: strategy agents and a Claude research agent only *propose* trades. A deterministic risk manager
+  (daily loss limit, profit target on the total account, position/exposure/risk limits, market hours) decides
+  REJECT / AUTO-APPROVE / ASK YOU. Only the execution agent calls the broker; every order is tagged with its agent id.
+- **You stay in control**: approval queue in the dashboard and on Telegram (buttons), expired = rejected, a kill switch
+  (dashboard, Telegram) that cancels everything, squares off and stops the agents, and a hash-chained audit log of every
+  proposal, decision, approval and order.
+- **Live dashboard**: real-time (WebSocket) overview, per-agent stats, orders/positions reconciled every minute,
+  activity feed, phone layout.
+- **Paper first**: paper broker by default. Live FYERS trading needs `MODE=live`, owner login (password + TOTP),
+  the daily FYERS login, a saved backtest for every strategy, and a typed confirmation. A restart returns to paper.
+
+### Quick start (your computer, paper)
+
+```bash
+cp .env.example .env            # set POSTGRES_PASSWORD
+docker compose up -d --build    # postgres, redis, sandbox, api, dashboard
+open http://localhost:3000      # API docs: http://localhost:8000/docs
+```
+Without Docker: `pip install -r requirements-firm.txt`, `uvicorn firm.api.main:app --port 8000` and
+`cd dashboard && npm install && npm run dev` (SQLite in `data/firm.db`).
+
+| Guide | |
+|---|---|
+| [docs/FIRM.md](docs/FIRM.md) | everything in the app, **how to write a strategy**, agents, Telegram setup |
+| [docs/DEPLOY.md](docs/DEPLOY.md) | **VPS + static IP**, HTTPS, SEBI algo rules, FYERS app, daily routine, live checklist |
+| [docs/demos/](docs/demos/) | what each build phase delivered, with screenshots and test results |
+
+Tests: `pip install -e .[dev] && pytest` (Python 3.11+). Trading involves risk of loss; this software comes with no
+warranty, and past backtest results do not predict future returns.
+
 ## License
 MIT. See [LICENSE](LICENSE).

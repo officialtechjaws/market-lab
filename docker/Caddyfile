@@ -1,0 +1,12 @@
+# HTTPS in front of the dashboard (which proxies /api to the API). Caddy gets a Let's Encrypt certificate for
+# $DOMAIN automatically: point the domain's DNS A record at the VPS's static IP and open ports 80 + 443.
+{$DOMAIN} {
+	encode gzip
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options nosniff
+		X-Frame-Options DENY
+		Referrer-Policy strict-origin-when-cross-origin
+	}
+	reverse_proxy dashboard:3000
+}
